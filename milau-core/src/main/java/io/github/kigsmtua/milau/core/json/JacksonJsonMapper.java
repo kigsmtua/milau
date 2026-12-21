@@ -1,5 +1,6 @@
 package io.github.kigsmtua.milau.core.json;
 
+import java.lang.reflect.Type;
 import java.util.Objects;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
@@ -65,6 +66,17 @@ public final class JacksonJsonMapper implements JsonMapper {
             return mapper.readValue(json, type);
         } catch (JacksonException e) {
             throw new JsonMapperException("cannot read JSON as " + type.getName(), e);
+        }
+    }
+
+    @Override
+    public Object fromJson(String json, Type type) {
+        Objects.requireNonNull(json, "json");
+        Objects.requireNonNull(type, "type");
+        try {
+            return mapper.readValue(json, mapper.constructType(type));
+        } catch (JacksonException e) {
+            throw new JsonMapperException("cannot read JSON as " + type.getTypeName(), e);
         }
     }
 
