@@ -131,6 +131,17 @@ class JobLambdasTest {
         assertThat(run(() -> greeter.greet(greeter.SALUTATION))).isEqualTo(invocation("greet", "Dear"));
         assertRejected(() -> greeter.greet(java.util.Objects.requireNonNull(title)),
                 "it uses the result of Objects.requireNonNull()");
+        // An explicit null guard is a second call, not javac's constant-field check: running the
+        // job without it would drop the check the lambda makes.
+        String maybe = null;
+        assertRejected(() -> {
+            java.util.Objects.requireNonNull(maybe);
+            greeter.greet(title);
+        }, "a job lambda calls exactly one method");
+        assertRejected(() -> {
+            Object checked = java.util.Objects.requireNonNull(maybe);
+            greeter.greet(title);
+        }, "a job lambda calls exactly one method");
     }
 
     @Test

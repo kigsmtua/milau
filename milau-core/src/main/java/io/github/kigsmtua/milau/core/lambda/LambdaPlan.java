@@ -363,6 +363,11 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
             private final Deque<Value> stack = new ArrayDeque<>();
             /** What {@code Objects.requireNonNull} returns: only discarding it is understood. */
             private final Value nullChecked = new Value(new Expr.Const(null), TypeKind.REFERENCE);
+            /**
+             * Instructions read since a {@code requireNonNull}: javac's constant-field read must go on
+             * with {@code pop} and then the constant; anything else is the lambda's own call.
+             */
+            private int afterNullCheck = -1;
             private Call call;
 
             BodyReader(Map<Integer, Value> locals) {
@@ -371,6 +376,19 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
 
             /** Reads one instruction; returns {@code true} at the end of the body. */
             boolean step(Instruction instruction) {
+                if (afterNullCheck >= 0) {
+                    afterNullCheck++;
+                    if (afterNullCheck == 1 && instruction.opcode() != Opcode.POP
+                            && !(instruction instanceof StoreInstruction)) {
+                        afterNullCheck = -1; // its result is used: usable() rejects that
+                    } else if (afterNullCheck == 1 ? instruction.opcode() != Opcode.POP
+                            : !(instruction instanceof ConstantInstruction)) {
+                        throw reject("it calls Objects.requireNonNull() and another method;"
+                                + " a job lambda calls exactly one method");
+                    } else if (afterNullCheck == 2) {
+                        afterNullCheck = -1;
+                    }
+                }
                 switch (instruction) {
                     case LoadInstruction load -> stack.push(Optional.ofNullable(locals.get(load.slot()))
                             .orElseThrow(() -> reject("it reads a variable before setting it")));
@@ -544,6 +562,7 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
                                 + " only the method call may use the service");
                     }
                     stack.push(nullChecked);
+                    afterNullCheck = 0;
                     return;
                 }
                 if (call != null) {
