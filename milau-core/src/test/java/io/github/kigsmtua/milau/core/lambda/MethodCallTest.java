@@ -27,6 +27,23 @@ class MethodCallTest {
     }
 
     @Test
+    void readsEachArgumentAsStoredEvenWithAMapperThatReadsFractionsAsDoubles() {
+        JsonMapper plainJackson = new JacksonJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build());
+        String args = "{ \"arguments\" : [ 12345678901234567890.123 , {\"amount\": 0.1000000000000000055511151231257827,"
+                + " \"note\": \"a ] \\\" , }\"}, [1, [2.50]], null ],"
+                + " \"handler\": \"com.acme.Ledger#post(java.math.BigDecimal,java.lang.Object,java.util.List,java.lang.String)\","
+                + " \"argumentTypes\": [\"java.math.BigDecimal\", \"com.acme.Entry\", \"java.util.List\", \"java.lang.String\"] }";
+
+        MethodCall call = MethodCall.fromArgs(args, plainJackson);
+
+        assertThat(call.arguments()).containsExactly("12345678901234567890.123",
+                "{\"amount\": 0.1000000000000000055511151231257827, \"note\": \"a ] \\\" , }\"}",
+                "[1, [2.50]]", "null");
+        assertThat(plainJackson.fromJson(call.arguments().get(0), java.math.BigDecimal.class))
+                .isEqualByComparingTo("12345678901234567890.123");
+    }
+
+    @Test
     void handlerNamesClassMethodAndParameterTypes() {
         var call = MethodCall.parse("com.acme.Outer$Inner#run()", List.of(), List.of());
 

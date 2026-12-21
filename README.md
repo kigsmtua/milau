@@ -36,7 +36,7 @@ Or write a job as one method call, with no request class or handler:
 
 ```java
 client.enqueue(() -> mailer.sendWelcome(userId, "en-GB"));
-client.enqueue(Mailer.class, m -> m.sendWelcome(userId, "en-GB")); // the server resolves the Mailer
+client.<Mailer>enqueue(m -> m.sendWelcome(userId, "en-GB")); // the server resolves the Mailer
 try (BackgroundJobServer server = BackgroundJobServer.builder(storage)
         .jobActivator(type -> applicationContext.getBean(type))
         .build()
@@ -44,7 +44,7 @@ try (BackgroundJobServer server = BackgroundJobServer.builder(storage)
 ```
 
 - **Jobs** are immutable records with a UUIDv7 id, a logical type (never a class name), JSON args, labels, metadata and an attempt count. Their portable part is a versioned, language-neutral JSON [job descriptor](docs/job-descriptor.md), so SDKs in other languages can follow.
-- **Lambda jobs:** `client.enqueue(() -> mailer.sendWelcome(userId))`, or `client.enqueue(Mailer.class, m -> m.sendWelcome(userId))` for a service the server resolves; Kotlin lambdas too. Milau reads the lambda's bytecode with the class-file API when the job is created and stores the call as data: the method, its parameter types and the arguments as JSON, in a job of type `jvm:method`. A server gets the object to call from a pluggable `JobActivator`, such as an IoC container's bean lookup. A lambda that is not one method call with captured, constant or field arguments is rejected when the job is created, with a message that says why ([lambda jobs](docs/lambda-jobs.md)).
+- **Lambda jobs:** `client.enqueue(() -> mailer.sendWelcome(userId))`, or `client.<Mailer>enqueue(m -> m.sendWelcome(userId))` for a service the server resolves; Kotlin lambdas too. Milau reads the lambda's bytecode with the class-file API when the job is created and stores the call as data: the method, its parameter types and the arguments as JSON, in a job of type `jvm:method`. A server gets the object to call from a pluggable `JobActivator`, such as an IoC container's bean lookup. A lambda that is not one method call with captured, constant or field arguments is rejected when the job is created, with a message that says why ([lambda jobs](docs/lambda-jobs.md)).
 - **States:** `SCHEDULED`, `ENQUEUED`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `DELETED`, with an explicit [transition table](docs/job-states.md) and a timestamped history.
 - **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write, plus the server registry and master lease. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
 - **Background job server:** each job runs on a virtual thread, under a worker limit. The server claims with leases and renews them while the job runs. Failed jobs are retried with exponential back-off and jitter up to the job's `maxRetries`, then FAILED with the error recorded. Job filters hook into every job, and handlers can read `JobContext.current()` (a `ScopedValue`). One master, elected through storage, recovers orphaned jobs and deletes old SUCCEEDED and DELETED jobs. Shutdown is graceful. Delivery is at-least-once, and no job runs on two servers at once while its lease is valid. Chaos tests check that while worker JVMs are killed with `kill -9` and PostgreSQL restarts ([background job server](docs/background-job-server.md)).

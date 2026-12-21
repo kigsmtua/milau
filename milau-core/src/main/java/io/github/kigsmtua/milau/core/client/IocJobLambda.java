@@ -4,8 +4,9 @@ import java.io.Serializable;
 
 /**
  * A job written as a lambda that calls one method on a service the background job server resolves:
- * {@code (Mailer mailer) -> mailer.sendWelcome(userId)}. Pass it to
- * {@link JobClient#enqueue(Class, IocJobLambda)}; the lambda never runs where it is written.
+ * {@code (Mailer mailer) -> mailer.sendWelcome(userId)}. Pass it to {@link JobClient#enqueue(IocJobLambda)},
+ * naming the service with a type witness: {@code client.<Mailer>enqueue(m -> m.sendWelcome(userId))}. The
+ * lambda never runs where it is written.
  *
  * <p>When the job runs, the server's {@link io.github.kigsmtua.milau.core.lambda.JobActivator} supplies
  * the service, for example a bean from an IoC container, and the server calls the method on it. The

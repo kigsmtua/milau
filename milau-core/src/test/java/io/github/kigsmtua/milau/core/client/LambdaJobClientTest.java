@@ -94,17 +94,15 @@ class LambdaJobClientTest {
     }
 
     @Test
-    void iocLambdasNameTheServiceWithAClassOrATypeWitness() {
+    void iocLambdasNameTheServiceWithATypeWitness() {
         long userId = 7;
         String expected = "{\"handler\":\"" + MAILER + "#sendWelcome(long,java.lang.String)\","
                 + "\"argumentTypes\":[\"long\",\"java.lang.String\"],\"arguments\":[7,\"sw\"]}";
 
-        JobId withClass = client.enqueue(Mailer.class, m -> m.sendWelcome(userId, "sw"));
         JobId withWitness = client.<Mailer>enqueue(m -> m.sendWelcome(userId, "sw"));
-        JobId withReference = client.enqueue(Mailer.class, Mailer::sendDigest,
+        JobId withReference = client.<Mailer>enqueue(Mailer::sendDigest,
                 JobOptions.defaults().withQueue("digests"));
 
-        assertThat(storage.find(withClass).orElseThrow().args()).isEqualTo(expected);
         assertThat(storage.find(withWitness).orElseThrow().args()).isEqualTo(expected);
         Job digest = storage.find(withReference).orElseThrow();
         assertThat(digest.args()).contains(MAILER + "#sendDigest()");
@@ -118,12 +116,11 @@ class LambdaJobClientTest {
         Job plain = storage.find(client.schedule(at, () -> Mailer.purge(1))).orElseThrow();
         Job withOptions = storage.find(client.schedule(at, mailer::sendDigest,
                 JobOptions.defaults().withQueue("later"))).orElseThrow();
-        Job ioc = storage.find(client.schedule(at, Mailer.class, m -> m.sendWelcome(1, "en"))).orElseThrow();
         Job witness = storage.find(client.<Mailer>schedule(at, m -> m.sendWelcome(2, "en"))).orElseThrow();
-        Job iocWithOptions = storage.find(client.schedule(at, Mailer.class, Mailer::sendDigest,
+        Job iocWithOptions = storage.find(client.<Mailer>schedule(at, Mailer::sendDigest,
                 JobOptions.defaults().withName("digest"))).orElseThrow();
 
-        for (Job job : new Job[] {plain, withOptions, ioc, witness, iocWithOptions}) {
+        for (Job job : new Job[] {plain, withOptions, witness, iocWithOptions}) {
             assertThat(job.state()).isEqualTo(JobState.SCHEDULED);
             assertThat(job.readyAt()).contains(at);
             assertThat(job.type()).isEqualTo(MethodCall.JOB_TYPE);

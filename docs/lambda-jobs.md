@@ -6,8 +6,7 @@ A lambda job is a job written as one method call. It needs no request class and 
 JobClient client = new JobClient(storage);
 
 client.enqueue(() -> mailer.sendWelcome(userId, "en-GB"));                     // JobLambda
-client.enqueue(Mailer.class, mailer -> mailer.sendWelcome(userId, "en-GB"));   // IocJobLambda
-client.<Mailer>enqueue(mailer -> mailer.sendWelcome(userId, "en-GB"));         // the same, with a type witness
+client.<Mailer>enqueue(mailer -> mailer.sendWelcome(userId, "en-GB"));         // IocJobLambda
 client.schedule(Instant.parse("2027-01-01T09:00:00Z"), Reports::rebuildAll);   // method references work too
 
 RecurringJobClient recurring = new RecurringJobClient(storage);
@@ -43,7 +42,7 @@ The call can be:
 | `() -> mailer.sendWelcome(id)` | a `Mailer` from the server's `JobActivator` |
 | `() -> this.mailer.sendWelcome(id)` | the same: only the field's type, `Mailer`, is stored |
 | `mailer::sendDigest` | the same |
-| `Mailer.class, m -> m.sendWelcome(id)` | the same; the lambda's parameter is the service |
+| `client.<Mailer>enqueue(m -> m.sendWelcome(id))` | the same; the lambda's parameter is the service |
 | `() -> Reports.purge(30)`, `Reports::purgeAll` | nothing: a static method |
 
 **The object the method is called on is not stored**, only the type the lambda called it through. Whatever state `mailer` had when you enqueued the job is gone. When the job runs, the server's `JobActivator` supplies a `Mailer`. Put everything the job needs in the arguments.

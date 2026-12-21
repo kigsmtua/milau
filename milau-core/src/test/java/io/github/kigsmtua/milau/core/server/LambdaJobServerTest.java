@@ -80,7 +80,7 @@ class LambdaJobServerTest {
 
         List<JobId> ids = List.of(
                 client.enqueue(() -> reports.rebuild(region, days)),
-                client.enqueue(Reports.class, r -> r.rebuild("ug", 1)),
+                client.<Reports>enqueue(r -> r.rebuild("ug", 1)),
                 client.enqueue(() -> Reports.purge(30)),
                 client.enqueue(reports::whoAmI, JobOptions.defaults().withName("who")));
 
@@ -95,7 +95,7 @@ class LambdaJobServerTest {
         start(server().jobActivator(type -> type == Mailer.class ? mailer : type.getConstructor().newInstance()));
         String to = "ada@example.com";
 
-        JobId viaService = client.enqueue(Mailer.class, m -> m.send(to));
+        JobId viaService = client.<Mailer>enqueue(m -> m.send(to));
 
         awaitState(List.of(viaService), JobState.SUCCEEDED);
         assertThat(sent).containsExactly("ada@example.com");

@@ -34,8 +34,7 @@ import java.util.Objects;
  *
  * <pre>{@code
  * client.enqueue(() -> mailer.sendWelcome(userId, "en-GB"));         // a JobLambda
- * client.enqueue(Mailer.class, mailer -> mailer.sendWelcome(userId, "en-GB")); // an IocJobLambda
- * client.<Mailer>enqueue(mailer -> mailer.sendWelcome(userId, "en-GB"));
+ * client.<Mailer>enqueue(mailer -> mailer.sendWelcome(userId, "en-GB")); // an IocJobLambda
  * client.schedule(Instant.parse("2027-01-01T09:00:00Z"), Reports::rebuildAll);
  * }</pre>
  *
@@ -220,35 +219,6 @@ public final class JobClient {
     }
 
     /**
-     * Creates a job that calls one method of a service the server resolves, ready to run now, with the
-     * default options: {@code client.enqueue(Mailer.class, m -> m.sendWelcome(userId))}.
-     *
-     * @param <S> the service type
-     * @param service the service type, which types the lambda's parameter
-     * @param job the call on the service
-     * @return the new job's id
-     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
-     */
-    public <S> JobId enqueue(Class<S> service, IocJobLambda<S> job) {
-        return enqueue(service, job, JobOptions.defaults());
-    }
-
-    /**
-     * Creates a job that calls one method of a service the server resolves, ready to run now.
-     *
-     * @param <S> the service type
-     * @param service the service type, which types the lambda's parameter
-     * @param job the call on the service
-     * @param options the job's queue, name, labels, metadata and retry limit
-     * @return the new job's id
-     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
-     */
-    public <S> JobId enqueue(Class<S> service, IocJobLambda<S> job, JobOptions options) {
-        Objects.requireNonNull(service, "service");
-        return enqueue(job, options);
-    }
-
-    /**
      * Creates a job that calls one method and becomes ready to run at {@code at}, with the default
      * options. A time in the past makes the job ready at once.
      *
@@ -304,38 +274,6 @@ public final class JobClient {
     public <S> JobId schedule(Instant at, IocJobLambda<S> job, JobOptions options) {
         Objects.requireNonNull(at, "at");
         return storage.create(Job.scheduled(describeLambda(job, options), at)).id();
-    }
-
-    /**
-     * Creates a job that calls one method of a service the server resolves and becomes ready to run at
-     * {@code at}, with the default options.
-     *
-     * @param <S> the service type
-     * @param at when the job becomes ready
-     * @param service the service type, which types the lambda's parameter
-     * @param job the call on the service
-     * @return the new job's id
-     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
-     */
-    public <S> JobId schedule(Instant at, Class<S> service, IocJobLambda<S> job) {
-        return schedule(at, service, job, JobOptions.defaults());
-    }
-
-    /**
-     * Creates a job that calls one method of a service the server resolves and becomes ready to run at
-     * {@code at}.
-     *
-     * @param <S> the service type
-     * @param at when the job becomes ready
-     * @param service the service type, which types the lambda's parameter
-     * @param job the call on the service
-     * @param options the job's queue, name, labels, metadata and retry limit
-     * @return the new job's id
-     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
-     */
-    public <S> JobId schedule(Instant at, Class<S> service, IocJobLambda<S> job, JobOptions options) {
-        Objects.requireNonNull(service, "service");
-        return schedule(at, job, options);
     }
 
     private JobDescriptor describeLambda(Serializable job, JobOptions options) {

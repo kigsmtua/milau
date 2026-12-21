@@ -142,11 +142,87 @@ public record MethodCall(
             }
             argumentTypes.add(name);
         }
-        if (!(members.get("arguments") instanceof List<?> values)) {
+        if (!(members.get("arguments") instanceof List<?>)) {
             throw new IllegalArgumentException("the args of a " + JOB_TYPE + " job need an array \"arguments\"");
         }
-        List<String> arguments = values.stream().map(jsonMapper::toJson).toList();
-        return parse(handler, argumentTypes, arguments);
+        return parse(handler, argumentTypes, argumentTexts(args, jsonMapper));
+    }
+
+    private static List<String> argumentTexts(String json, JsonMapper jsonMapper) {
+        List<String> arguments = List.of();
+        int i = skipSpace(json, json.indexOf('{') + 1);
+        while (json.charAt(i) != '}') {
+            int keyEnd = skipValue(json, i);
+            String key = jsonMapper.fromJson(json.substring(i, keyEnd), String.class);
+            int valueStart = skipSpace(json, skipSpace(json, keyEnd) + 1);
+            if (key.equals("arguments")) {
+                arguments = elementTexts(json, valueStart);
+            }
+            i = skipSpace(json, skipValue(json, valueStart));
+            if (json.charAt(i) == ',') {
+                i = skipSpace(json, i + 1);
+            }
+        }
+        return arguments;
+    }
+
+    private static List<String> elementTexts(String json, int arrayStart) {
+        List<String> elements = new ArrayList<>();
+        int i = skipSpace(json, arrayStart + 1);
+        while (json.charAt(i) != ']') {
+            int end = skipValue(json, i);
+            elements.add(json.substring(i, end));
+            i = skipSpace(json, end);
+            if (json.charAt(i) == ',') {
+                i = skipSpace(json, i + 1);
+            }
+        }
+        return elements;
+    }
+
+    private static int skipValue(String json, int start) {
+        char first = json.charAt(start);
+        if (first == '"') {
+            return skipString(json, start);
+        }
+        int i = start;
+        if (first != '{' && first != '[') {
+            while (i < json.length() && ",]} \t\n\r".indexOf(json.charAt(i)) < 0) {
+                i++;
+            }
+            return i;
+        }
+        int depth = 0;
+        do {
+            char c = json.charAt(i);
+            if (c == '"') {
+                i = skipString(json, i);
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+            i++;
+        } while (depth > 0);
+        return i;
+    }
+
+    private static int skipString(String json, int quote) {
+        int i = quote + 1;
+        while (json.charAt(i) != '"') {
+            i += json.charAt(i) == '\\' ? 2 : 1;
+        }
+        return i + 1;
+    }
+
+    private static int skipSpace(String json, int start) {
+        int i = start;
+        while (i < json.length() && " \t\n\r".indexOf(json.charAt(i)) >= 0) {
+            i++;
+        }
+        return i;
     }
 
     /**
