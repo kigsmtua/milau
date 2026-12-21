@@ -54,9 +54,8 @@ public final class RecurringDeclarations {
      * such as {@code Reports.rebuildAll}.
      *
      * @param owner the class the method is called through, such as the class of the bean that has it
-     * @param method a method of {@code owner} or of one of its supertypes, or a method that implements
-     *     a public method of {@code owner}, such as an interface a proxy is called through; it may
-     *     carry {@link Recurring}
+     * @param method a method of {@code owner} or of one of its supertypes, which may carry
+     *     {@link Recurring}
      * @param jsonMapper writes the call as the runs' args
      * @return the definition, or empty if the method is not annotated
      * @throws IllegalArgumentException if the annotation is invalid, the method takes parameters, or
@@ -74,23 +73,13 @@ public final class RecurringDeclarations {
         if (method.getParameterCount() != 0) {
             throw new IllegalArgumentException(where + " is invalid: a recurring method takes no parameters");
         }
-        if (!method.getDeclaringClass().isAssignableFrom(owner) && !implementsMethodOf(owner, method)) {
+        if (!method.getDeclaringClass().isAssignableFrom(owner)) {
             throw new IllegalArgumentException(where + " is invalid: " + method.getDeclaringClass().getName()
-                    + " declares the method, and " + owner.getName() + " neither is a subtype of it nor has "
-                    + "a public method it implements");
+                    + " declares the method, and " + owner.getName() + " is not a subtype of it");
         }
         MethodCall call = new MethodCall(owner.getName(), method.getName(), List.of(), List.of(), List.of());
         return Optional.of(definition(recurring, where, MethodCall.JOB_TYPE, call.displayName(),
                 call.toArgs(jsonMapper)));
-    }
-
-    private static boolean implementsMethodOf(Class<?> owner, Method method) {
-        try {
-            return owner.getMethod(method.getName()).getDeclaringClass()
-                    .isAssignableFrom(method.getDeclaringClass());
-        } catch (NoSuchMethodException e) {
-            return false;
-        }
     }
 
     private static RecurringJobDefinition definition(Recurring recurring, String where, String type, String name,

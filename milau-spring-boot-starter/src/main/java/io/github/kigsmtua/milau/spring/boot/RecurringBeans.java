@@ -7,10 +7,10 @@ import io.github.kigsmtua.milau.core.client.RecurringDeclarations;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import org.springframework.aop.framework.AopProxyUtils;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
@@ -26,8 +26,8 @@ import org.springframework.util.ReflectionUtils;
  * <p>It runs once every singleton exists and reads the runtime class of each singleton, so a bean
  * whose factory method declares an interface or a superclass is scanned by its own class, whenever it
  * was created. A bean not created yet, lazy or of another scope, is scanned by the type its
- * definition predicts. A bean behind a JDK proxy is scanned by its target's class, and its recurring
- * methods are called through the proxy's interface that declares them.
+ * definition predicts. A bean behind a JDK proxy is scanned by its target's class; only its static
+ * recurring methods can run, since a run cannot reach the target through the proxy.
  */
 final class RecurringBeans {
 
@@ -86,28 +86,16 @@ final class RecurringBeans {
             boolean jdkProxy = singleton != null && AopUtils.isJdkDynamicProxy(singleton);
             for (Method method : ReflectionUtils.getUniqueDeclaredMethods(userClass,
                     ReflectionUtils.USER_DECLARED_METHODS)) {
-                if (!method.isAnnotationPresent(Recurring.class)) {
-                    continue;
+                if (jdkProxy && !Modifier.isStatic(method.getModifiers())
+                        && method.isAnnotationPresent(Recurring.class)) {
+                    throw new IllegalStateException("@Recurring on " + userClass.getName() + "#" + method.getName()
+                            + " cannot be run: bean '" + name + "' is a JDK proxy of its interfaces, so the job "
+                            + "could not reach the bean through it. Proxy the bean's class instead "
+                            + "(spring.aop.proxy-target-class=true, Spring Boot's default), or put the method on "
+                            + "a bean that is not proxied through its interfaces.");
                 }
-                Class<?> owner = jdkProxy ? proxiedInterface(name, singleton, userClass, method) : userClass;
-                RecurringDeclarations.ofMethod(owner, method, jsonMapper).ifPresent(definitions::add);
+                RecurringDeclarations.ofMethod(userClass, method, jsonMapper).ifPresent(definitions::add);
             }
         }
-    }
-
-    /**
-     * The interface a JDK proxy is called through for a method of its target: the proxy is not of the
-     * target's class, so a run can reach the bean only through an interface that has the method.
-     */
-    private static Class<?> proxiedInterface(String name, Object proxy, Class<?> target, Method method) {
-        for (Class<?> type : AopProxyUtils.proxiedUserInterfaces(proxy)) {
-            Method declared = ClassUtils.getMethodIfAvailable(type, method.getName(), method.getParameterTypes());
-            if (declared != null && declared.getDeclaringClass().isAssignableFrom(method.getDeclaringClass())) {
-                return type;
-            }
-        }
-        throw new IllegalStateException("@Recurring on " + target.getName() + "#" + method.getName()
-                + " cannot be run: bean '" + name + "' is a JDK proxy of its interfaces, and none of them "
-                + "declares the method. Declare it on one of the bean's interfaces, or proxy the bean's class.");
     }
 }

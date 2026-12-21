@@ -26,12 +26,11 @@ import io.github.kigsmtua.milau.spring.boot.TestBeans.Greet;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.GreetHandler;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Mailer;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.NotAHandler;
-import io.github.kigsmtua.milau.spring.boot.TestBeans.Rebuilder;
-import io.github.kigsmtua.milau.spring.boot.TestBeans.RebuilderImpl;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.RecurringWithParameter;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.ReportService;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Reports;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.ReportsImpl;
+import io.github.kigsmtua.milau.spring.boot.TestBeans.StaticReportsImpl;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Tick;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.TickHandler;
 import io.github.kigsmtua.milau.storage.postgres.PostgresJobStorage;
@@ -166,25 +165,28 @@ class MilauAutoConfigurationTest {
     }
 
     @Test
-    void runsARecurringMethodOfAJdkProxiedBeanThroughItsInterface() {
-        runner.withUserConfiguration(JdkProxiedRebuilderConfig.class).run(context -> {
-            assertThat(AopUtils.isJdkDynamicProxy(context.getBean(Rebuilder.class))).isTrue();
+    void runsAStaticRecurringMethodOfAJdkProxiedBean() {
+        runner.withUserConfiguration(JdkProxiedStaticReportsConfig.class).run(context -> {
+            assertThat(AopUtils.isJdkDynamicProxy(context.getBean(ReportService.class))).isTrue();
             RecurringJobClient recurring = context.getBean(RecurringJobClient.class);
-            RecurringJob rebuild = recurring.find("test.rebuilder.rebuild").orElseThrow();
-            assertThat(rebuild.definition().name()).isEqualTo("TestBeans$Rebuilder.rebuild");
+            RecurringJob cleanUp = recurring.find("test.static-reports.clean-up").orElseThrow();
+            assertThat(cleanUp.definition().name()).isEqualTo("TestBeans$StaticReportsImpl.cleanUp");
 
-            recurring.trigger("test.rebuilder.rebuild");
-            await(() -> context.getBean(JdkProxiedRebuilderConfig.class).target.rebuilds.get() == 1);
+            int before = StaticReportsImpl.CLEAN_UPS.get();
+            recurring.trigger("test.static-reports.clean-up");
+            await(() -> StaticReportsImpl.CLEAN_UPS.get() == before + 1);
         });
     }
 
     @Test
-    void refusesARecurringMethodAJdkProxyCannotReach() {
+    void refusesAnInstanceRecurringMethodOfAJdkProxiedBean() {
         runner.withUserConfiguration(JdkProxiedReportServiceConfig.class).run(context -> assertThat(context)
                 .getFailure()
                 .rootCause()
-                .hasMessageContaining("TestBeans$ReportsImpl#rebuild cannot be run")
-                .hasMessageContaining("is a JDK proxy of its interfaces"));
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("@Recurring on " + ReportsImpl.class.getName() + "#rebuild cannot be run")
+                .hasMessageContaining("bean 'reports' is a JDK proxy")
+                .hasMessageContaining("spring.aop.proxy-target-class=true"));
     }
 
     @Test
@@ -425,12 +427,10 @@ class MilauAutoConfigurationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    static class JdkProxiedRebuilderConfig {
-        final RebuilderImpl target = new RebuilderImpl();
-
+    static class JdkProxiedStaticReportsConfig {
         @Bean
-        Rebuilder rebuilder() {
-            return (Rebuilder) new ProxyFactory(target).getProxy();
+        ReportService staticReports() {
+            return (ReportService) new ProxyFactory(new StaticReportsImpl()).getProxy();
         }
     }
 

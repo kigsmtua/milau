@@ -75,19 +75,13 @@ final class TestBeans {
         }
     }
 
-    /** A service type that declares the recurring method its implementation annotates. */
-    public interface Rebuilder {
-        void rebuild();
-    }
+    /** An implementation whose recurring method is static, so it runs without the bean. */
+    public static class StaticReportsImpl implements ReportService {
+        static final AtomicInteger CLEAN_UPS = new AtomicInteger();
 
-    /** An implementation a JDK proxy of {@link Rebuilder} wraps. */
-    public static class RebuilderImpl implements Rebuilder {
-        final AtomicInteger rebuilds = new AtomicInteger();
-
-        @Override
-        @Recurring(id = "test.rebuilder.rebuild", interval = "PT1H")
-        public void rebuild() {
-            rebuilds.incrementAndGet();
+        @Recurring(id = "test.static-reports.clean-up", interval = "PT1H")
+        public static void cleanUp() {
+            CLEAN_UPS.incrementAndGet();
         }
     }
 
