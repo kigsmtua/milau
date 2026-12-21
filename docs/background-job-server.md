@@ -96,7 +96,7 @@ Every `heartbeatInterval`, each server:
 - records a heartbeat in storage (`JobStorage.heartbeat`), which announces its id, name, queues and worker count;
 - tries to take or keep the master lease (`JobStorage.acquireMaster`). At most one server holds a valid master lease at any time. A master that stops is replaced once its lease (`serverTimeout`) expires, or at once if it shut down cleanly.
 
-When it starts, every server registers the recurring jobs its handlers declare with `@Recurring` (`RecurringJobStorage.saveRecurringJob`). If storage is unreachable, it keeps trying while it runs. A server whose handlers declare recurring jobs needs a storage that implements `RecurringJobStorage`.
+When it starts, every server registers the recurring jobs its handlers declare with `@Recurring`, and those added with `Builder.recurringJobs` (`RecurringJobStorage.saveRecurringJob`). If storage is unreachable, it keeps trying while it runs. A server that declares recurring jobs needs a storage that implements `RecurringJobStorage`, and no two of its recurring jobs may share an id.
 
 The master then runs maintenance:
 

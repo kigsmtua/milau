@@ -146,6 +146,8 @@ BackgroundJobServer.builder(storage)
 
 The default, `JobActivator.noArgConstructor()`, creates a new instance per run with the class's no-argument constructor, which may be private. It cannot create interfaces, abstract classes or inner classes, and says so. An IoC container is the usual answer for those.
 
+The [Spring Boot starter](spring-boot.md) configures a `SpringJobActivator`: it returns the bean of the type, the primary one if there are several, and falls back to the no-argument constructor for a type no bean has.
+
 ### Trust and safeguards
 
 Job storage is trusted. Whoever can write a job can name any method of the application's classes and pass it arguments, just as they could enqueue any job type for its handler. As a safeguard, the server:

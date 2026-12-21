@@ -8,6 +8,15 @@ postgresql = "42.7.15"
 hikaricp = "7.1.0"
 jedis = "8.1.0"
 spring-boot = "4.2.1"
+micrometer = "1.18.1"
+spring-data-redis = "4.2.1"
+lettuce = "7.8.0.RELEASE"
+# The Spring Boot 3 line the starter also supports, and the versions that line manages, for the
+# starter's boot3Test suite.
+spring-boot3 = "3.5.16"
+spring-framework6 = "6.2.19"
+spring-data-redis3 = "3.5.13"
+lettuce6 = "6.6.0.RELEASE"
 # Only for the Kotlin lambda corpus in milau-core's tests; no published module depends on Kotlin.
 kotlin = "2.4.21"
 # Builds the dashboard SPA; downloads its own Node.js, so the build needs no local install.
@@ -31,8 +40,24 @@ hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
 jedis = { module = "redis.clients:jedis", version.ref = "jedis" }
 spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
 spring-boot-test = { module = "org.springframework.boot:spring-boot-test", version.ref = "spring-boot" }
+spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+spring-boot-configuration-processor = { module = "org.springframework.boot:spring-boot-configuration-processor", version.ref = "spring-boot" }
+spring-boot-health = { module = "org.springframework.boot:spring-boot-health", version.ref = "spring-boot" }
+spring-boot-jdbc = { module = "org.springframework.boot:spring-boot-jdbc", version.ref = "spring-boot" }
+spring-boot-data-redis = { module = "org.springframework.boot:spring-boot-data-redis", version.ref = "spring-boot" }
+spring-boot3-actuator = { module = "org.springframework.boot:spring-boot-actuator", version.ref = "spring-boot3" }
+spring-data-redis = { module = "org.springframework.data:spring-data-redis", version.ref = "spring-data-redis" }
+# Versions from spring-boot-dependencies; only the sample application uses these.
+spring-boot-starter-web = { module = "org.springframework.boot:spring-boot-starter-web" }
+spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
+spring-boot-starter-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
+spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test" }
+spring-boot-testcontainers = { module = "org.springframework.boot:spring-boot-testcontainers" }
+micrometer-core = { module = "io.micrometer:micrometer-core", version.ref = "micrometer" }
+lettuce-core = { module = "io.lettuce:lettuce-core", version.ref = "lettuce" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 node-gradle = { id = "com.github.node-gradle.node", version.ref = "node-gradle" }
+spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

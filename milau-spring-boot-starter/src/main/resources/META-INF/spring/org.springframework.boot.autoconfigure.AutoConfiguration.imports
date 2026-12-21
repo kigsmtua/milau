@@ -1,1 +1,3 @@
 io.github.kigsmtua.milau.spring.boot.MilauAutoConfiguration
+io.github.kigsmtua.milau.spring.boot.actuate.MilauHealthAutoConfiguration
+io.github.kigsmtua.milau.spring.boot.actuate.MilauMetricsAutoConfiguration
