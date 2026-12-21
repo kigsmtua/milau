@@ -19,7 +19,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashSet;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -58,7 +57,7 @@ import org.slf4j.LoggerFactory;
  * change.
  *
  * <p>Without basic authentication the dashboard answers only requests addressed to a loopback name,
- * {@code localhost}, {@code 127.0.0.1} or {@code [::1]}, or to one of the {@linkplain
+ * {@code localhost}, {@code 127.0.0.1} or {@code [::1]}, to the address it listens on, or to one of the {@linkplain
  * Builder#allowedHosts allowed hosts}, so a web page whose own host name resolves to this machine
  * cannot read or change jobs through the visitor's browser.
  *
@@ -74,7 +73,8 @@ public final class MilauDashboard implements AutoCloseable {
     /** The address the dashboard listens on unless told otherwise: the local machine only. */
     public static final String DEFAULT_HOST = "127.0.0.1";
 
-    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]");
+    private static final Set<String> LOOPBACK_HOSTS =
+            Set.of("localhost", "127.0.0.1", DashboardHandler.hostName("[::1]"));
 
     private static final Pattern CONTEXT_PATH = Pattern.compile("/(?:[A-Za-z0-9._~-]+/)*");
 
@@ -143,7 +143,7 @@ public final class MilauDashboard implements AutoCloseable {
             HttpContext context = server.createContext(
                     contextPath.equals("/") ? "/" : contextPath.substring(0, contextPath.length() - 1),
                     new DashboardHandler(api, jsonMapper, assets, liveUpdates, contextPath, username == null
-                            ? union(LOOPBACK_HOSTS, allowedHosts)
+                            ? hostsAnswered(address.getAddress())
                             : null));
             if (username != null) {
                 context.setAuthenticator(new Authenticator());
@@ -201,10 +201,7 @@ public final class MilauDashboard implements AutoCloseable {
         try {
             int port = port();
             InetAddress address = server.getAddress().getAddress();
-            String hostName = address.isAnyLocalAddress() ? "localhost" : address.getHostAddress();
-            if (hostName.contains(":")) {
-                hostName = "[" + hostName + "]";
-            }
+            String hostName = address.isAnyLocalAddress() ? "localhost" : literal(address);
             return URI.create("http://" + hostName + ":" + port + contextPath);
         } finally {
             lock.unlock();
@@ -275,10 +272,18 @@ public final class MilauDashboard implements AutoCloseable {
         }
     }
 
-    private static Set<String> union(Set<String> first, Set<String> second) {
-        var union = new LinkedHashSet<>(first);
-        union.addAll(second);
-        return union;
+    private Set<String> hostsAnswered(InetAddress bound) {
+        var hosts = new LinkedHashSet<>(LOOPBACK_HOSTS);
+        hosts.addAll(allowedHosts);
+        if (!bound.isAnyLocalAddress()) {
+            hosts.add(DashboardHandler.hostName(literal(bound)));
+        }
+        return hosts;
+    }
+
+    private static String literal(InetAddress address) {
+        String literal = address.getHostAddress();
+        return literal.contains(":") ? "[" + literal + "]" : literal;
     }
 
     private static byte[] sha256(String text) {
@@ -381,7 +386,7 @@ public final class MilauDashboard implements AutoCloseable {
 
         /**
          * Adds host names the dashboard answers for without basic authentication, besides
-         * {@code localhost}, {@code 127.0.0.1} and {@code [::1]}: such as the name a reverse proxy on
+         * {@code localhost}, {@code 127.0.0.1}, {@code [::1]} and the address it listens on: such as the name a reverse proxy on
          * the same machine forwards in the {@code Host} header. A request whose {@code Host} names
          * another host is refused with HTTP 421, whatever its port. With {@linkplain #basicAuth basic
          * authentication} every host is answered.
@@ -393,11 +398,13 @@ public final class MilauDashboard implements AutoCloseable {
             Objects.requireNonNull(hosts, "hosts");
             for (String host : hosts) {
                 Objects.requireNonNull(host, "host");
-                String name = DashboardHandler.hostName(host);
-                if (name.isEmpty() || !name.equals(host.strip().toLowerCase(Locale.ROOT))) {
+                String name = host.strip();
+                int colon = name.indexOf(':');
+                boolean port = name.startsWith("[") ? !name.endsWith("]") : colon >= 0 && colon == name.lastIndexOf(':');
+                if (name.isEmpty() || port) {
                     throw new IllegalArgumentException("an allowed host is a host name without a port, got '" + host + "'");
                 }
-                allowedHosts.add(name.contains(":") && !name.startsWith("[") ? "[" + name + "]" : name);
+                allowedHosts.add(DashboardHandler.hostName(name));
             }
             return this;
         }

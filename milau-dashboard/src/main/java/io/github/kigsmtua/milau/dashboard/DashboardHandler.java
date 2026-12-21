@@ -11,6 +11,7 @@ import io.github.kigsmtua.milau.dashboard.api.Overview;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -82,16 +83,26 @@ final class DashboardHandler implements HttpHandler {
 
     /**
      * Returns the host part of a {@code Host} header or an allowed host: lowercase, without a port,
-     * with an IPv6 address in brackets.
+     * with an IPv6 address in its canonical form and in brackets, so equal addresses compare equal.
      */
     static String hostName(String hostAndPort) {
         String host = hostAndPort.strip().toLowerCase(Locale.ROOT);
+        String ipv6;
         if (host.startsWith("[")) {
             int close = host.indexOf(']');
-            return close < 0 ? host : host.substring(0, close + 1);
+            ipv6 = close < 0 ? host.substring(1) : host.substring(1, close);
+        } else {
+            int colon = host.indexOf(':');
+            if (colon < 0 || host.indexOf(':', colon + 1) < 0) {
+                return colon < 0 ? host : host.substring(0, colon);
+            }
+            ipv6 = host;
         }
-        int colon = host.indexOf(':');
-        return colon < 0 || host.indexOf(':', colon + 1) >= 0 ? host : host.substring(0, colon);
+        try {
+            return "[" + InetAddress.ofLiteral(ipv6).getHostAddress() + "]";
+        } catch (IllegalArgumentException e) {
+            return "[" + ipv6 + "]";
+        }
     }
 
     @Override

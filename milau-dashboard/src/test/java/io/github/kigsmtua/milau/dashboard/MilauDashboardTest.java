@@ -289,7 +289,8 @@ class MilauDashboardTest {
         start(MilauDashboard.builder(storage).allowedHosts("Milau.Internal", "::2"));
 
         for (String host : List.of("localhost", "localhost:8000", "LOCALHOST", "127.0.0.1", "127.0.0.1:9",
-                "[::1]", "[::1]:8000", "milau.internal", "milau.internal:443", "[::2]:80")) {
+                "[::1]", "[::1]:8000", "[0:0:0:0:0:0:0:1]:8000", "milau.internal", "milau.internal:443", "[::2]:80",
+                "[0::2]")) {
             assertThat(rawRequest("GET", "api/v1/overview", host, Map.of()).statusCode()).as(host).isEqualTo(200);
         }
         assertThat(rawRequest("GET", "api/v1/overview", "other.internal", Map.of()).statusCode()).isEqualTo(421);
@@ -297,6 +298,15 @@ class MilauDashboardTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> MilauDashboard.builder(storage).allowedHosts(" "))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void withoutAuthenticationTheDashboardAnswersAtItsOwnUri() throws Exception {
+        start(MilauDashboard.builder(storage).host("::1"));
+
+        assertThat(dashboard.uri().getHost()).isEqualTo("[0:0:0:0:0:0:0:1]");
+        assertThat(get("api/v1/overview").statusCode()).isEqualTo(200);
+        assertThat(rawRequest("GET", "api/v1/overview", "[::1]", Map.of()).statusCode()).isEqualTo(200);
     }
 
     @Test
