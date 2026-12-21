@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -122,7 +123,7 @@ final class JobTable {
      */
     List<Job> claim(Connection connection, ClaimRequest request) throws SQLException {
         Objects.requireNonNull(request, "request");
-        Instant now = clock.instant();
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         var claimed = new ArrayList<Job>(request.limit());
         try (PreparedStatement select = connection.prepareStatement(selectClaimable)) {
             select.setString(1, request.queue());

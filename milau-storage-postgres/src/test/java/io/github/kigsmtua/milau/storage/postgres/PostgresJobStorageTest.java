@@ -290,6 +290,21 @@ class PostgresJobStorageTest {
             assertThat(storage.find(job.id())).contains(job);
             assertThat(job.createdAt()).isEqualTo(Instant.parse("2026-06-30T23:59:59.123456Z"));
         }
+
+        @Test
+        void aClaimLessThanAMicrosecondBeforeAJobIsDueLeavesItForLater() {
+            JobStorage storage = storage(newSchema());
+            Instant due = START.plusSeconds(60);
+            Job job = storage.create(TestJobs.scheduled(QUEUE, clock, due));
+
+            clock.set(due.minusNanos(400));
+            assertThat(storage.claim(new ClaimRequest(QUEUE, "worker-1", 10, LEASE))).isEmpty();
+
+            clock.set(due);
+            assertThat(storage.claim(new ClaimRequest(QUEUE, "worker-1", 10, LEASE)))
+                    .extracting(Job::id)
+                    .containsExactly(job.id());
+        }
     }
 
     @Nested
