@@ -10,10 +10,12 @@ import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.StateChange;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobNotFoundException;
 import io.github.kigsmtua.milau.core.storage.JobVersionConflictException;
+import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
 import io.github.kigsmtua.milau.core.storage.ServerInfo;
 import java.time.Clock;
 import java.time.Duration;
@@ -24,6 +26,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -80,6 +83,12 @@ import org.slf4j.LoggerFactory;
  *       lease expired go back to ENQUEUED, or to FAILED if that was their last attempt), and deletes
  *       SUCCEEDED jobs older than {@code succeededRetention} and DELETED jobs older than
  *       {@code deletedRetention}. FAILED jobs are kept.
+ *   <li><b>Recurring jobs.</b> On a {@link RecurringJobStorage}, the server registers the recurring
+ *       jobs its handlers declare with {@link io.github.kigsmtua.milau.core.client.Recurring} when it
+ *       starts, and the master makes the runs of due recurring jobs every {@code pollInterval}:
+ *       exactly one run per slot, however many servers there are. Slots more than
+ *       {@code missedRunThreshold} old were missed while no server was scheduling; each recurring
+ *       job's {@link io.github.kigsmtua.milau.core.recurring.MissedRunPolicy} decides about them.
  *   <li><b>Shutdown.</b> {@link #close()} stops claiming, waits up to {@code shutdownTimeout} for
  *       running jobs, then interrupts the rest and releases them (back to ENQUEUED, without using up
  *       an attempt) so another server picks them up at once.
@@ -128,6 +137,10 @@ public final class BackgroundJobServer implements AutoCloseable {
     private final Duration deletedRetention;
     private final List<JobFilter> filters;
     private final int claimBatch;
+    private final RecurringJobStorage recurringStorage;
+    private final RecurringJobScheduler recurringScheduler;
+    /** Recurring jobs the handlers declare that are not yet stored; retried until they are. */
+    private final ConcurrentLinkedQueue<RecurringJobDefinition> unregistered;
 
     private final Semaphore permits;
     private final ConcurrentHashMap<JobId, RunningJob> running = new ConcurrentHashMap<>();
@@ -171,6 +184,19 @@ public final class BackgroundJobServer implements AutoCloseable {
         this.filters = List.copyOf(allFilters);
         this.claimBatch = Math.min(builder.workerCount, MAX_CLAIM_BATCH);
         this.permits = new Semaphore(builder.workerCount);
+        List<RecurringJobDefinition> declared = handlers.recurringJobs();
+        if (storage instanceof RecurringJobStorage recurring) {
+            this.recurringStorage = recurring;
+            this.recurringScheduler = new RecurringJobScheduler(recurring, clock, builder.missedRunThreshold);
+        } else if (declared.isEmpty()) {
+            this.recurringStorage = null;
+            this.recurringScheduler = null;
+        } else {
+            throw new IllegalArgumentException("handlers declare recurring jobs "
+                    + declared.stream().map(RecurringJobDefinition::id).toList() + ", but storage "
+                    + storage.getClass().getName() + " does not implement " + RecurringJobStorage.class.getName());
+        }
+        this.unregistered = new ConcurrentLinkedQueue<>(declared);
         this.workers = Executors.newThreadPerTaskExecutor(
                 Thread.ofVirtual().name("milau-worker-", 0).factory());
         this.services = Executors.newThreadPerTaskExecutor(
@@ -232,8 +258,14 @@ public final class BackgroundJobServer implements AutoCloseable {
             LOG.info("Starting Milau server {} on queues {} with {} workers",
                     info.id(), info.queues(), info.workerCount());
             heartbeat();
+            if (recurringScheduler != null) {
+                registerRecurringJobs();
+            }
             services.execute(this::heartbeatLoop);
             services.execute(this::watchLeases);
+            if (recurringScheduler != null) {
+                services.execute(this::scheduleRecurringJobs);
+            }
             for (String queue : info.queues()) {
                 pollers.add(services.submit(() -> poll(queue)));
             }
@@ -623,6 +655,42 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
     }
 
+    // ---------------------------------------------------------------- recurring jobs
+
+    /** Stores the declared recurring jobs not yet stored, then, on the master, makes due runs. */
+    private void scheduleRecurringJobs() {
+        do {
+            registerRecurringJobs();
+            if (master) {
+                try {
+                    int created = recurringScheduler.scheduleDue();
+                    if (created > 0) {
+                        LOG.debug("Milau master {} created {} runs of recurring jobs", info.id(), created);
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warn("Milau master {} could not schedule recurring jobs; trying again in {}",
+                            info.id(), pollInterval, e);
+                }
+            }
+        } while (!pause(stopClaiming, pollInterval));
+    }
+
+    private void registerRecurringJobs() {
+        for (RecurringJobDefinition definition = unregistered.peek(); definition != null;
+                definition = unregistered.peek()) {
+            try {
+                recurringStorage.saveRecurringJob(definition);
+                unregistered.remove(definition);
+                LOG.info("Milau server {} registered recurring job {} ({})", info.id(), definition.id(),
+                        definition.schedule());
+            } catch (RuntimeException e) {
+                LOG.warn("Milau server {} could not register recurring job {}; trying again in {}",
+                        info.id(), definition.id(), pollInterval, e);
+                return;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /**
@@ -709,6 +777,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         private Duration shutdownTimeout = Duration.ofSeconds(30);
         private Duration succeededRetention = Duration.ofHours(36);
         private Duration deletedRetention = Duration.ofHours(36);
+        private Duration missedRunThreshold = Duration.ofMinutes(1);
         private RetryFilter retryFilter = RetryFilter.defaults();
         private final List<JobFilter> filters = new ArrayList<>();
         private JsonMapper jsonMapper;
@@ -851,6 +920,22 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
 
         /**
+         * Sets how late a recurring job's slot may be scheduled before it counts as missed. A slot
+         * that came due less than this ago gets its run, however late; an older one was missed while
+         * no server was scheduling, and the recurring job's
+         * {@link io.github.kigsmtua.milau.core.recurring.MissedRunPolicy} decides about it. Keep it
+         * longer than a master takeover, {@code serverTimeout} plus {@code heartbeatInterval}.
+         * Default one minute.
+         *
+         * @param newMissedRunThreshold positive
+         * @return this builder
+         */
+        public Builder missedRunThreshold(Duration newMissedRunThreshold) {
+            this.missedRunThreshold = positive(newMissedRunThreshold, "missedRunThreshold");
+            return this;
+        }
+
+        /**
          * Sets the retry policy, which decides about a failed attempt before the other filters.
          * Default {@link RetryFilter#defaults()}.
          *
@@ -897,8 +982,9 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
 
         /**
-         * Sets the clock that dates retries. Default the system UTC clock. Everything else is timed
-         * by storage's clock, or by the monotonic clock for leases.
+         * Sets the clock that dates retries and decides which recurring jobs are due. Default the
+         * system UTC clock. Everything else is timed by storage's clock, or by the monotonic clock for
+         * leases.
          *
          * @param newClock the clock
          * @return this builder

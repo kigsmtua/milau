@@ -6,11 +6,16 @@ import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
+import io.github.kigsmtua.milau.core.recurring.RecurringJob;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobStorageException;
 import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
+import io.github.kigsmtua.milau.core.storage.RecurringRun;
+import io.github.kigsmtua.milau.core.storage.ScheduledRuns;
 import io.github.kigsmtua.milau.core.storage.ServerInfo;
 import io.github.kigsmtua.milau.core.storage.ServerStatus;
 import java.sql.Connection;
@@ -25,7 +30,8 @@ import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 
 /**
- * A {@link JobStorage} that keeps jobs in PostgreSQL 16 or later.
+ * A {@link JobStorage} and {@link RecurringJobStorage} that keeps jobs and recurring jobs in
+ * PostgreSQL 16 or later.
  *
  * <pre>{@code
  * PostgresJobStorage storage = PostgresJobStorage.builder(dataSource)
@@ -44,23 +50,30 @@ import javax.sql.DataSource;
  * an optimistic update guarded by the job's version. No lock is held across a blocking call in
  * Java, so the provider suits virtual threads.
  *
+ * <p>{@link #createAll} stores a batch with multi-row inserts of up to 500 jobs each, all in one
+ * transaction. A recurring job's runs are recorded in a table whose primary key is the recurring job
+ * id and the slot, so a slot never gets two runs.
+ *
  * <p>To create a job in the same transaction as your own writes, use {@link #transactional}.
  *
  * <p>All times, including due times and lease expiry, come from the provider's {@link Clock}, not
  * the database's, so every node should run with a synchronized clock. Thread-safe.
  */
-public final class PostgresJobStorage implements JobStorage {
+public final class PostgresJobStorage implements RecurringJobStorage {
 
     private final DataSource dataSource;
     private final String schema;
     private final JobTable table;
     private final ServerTable servers;
+    private final RecurringJobTable recurringJobs;
 
     private PostgresJobStorage(DataSource dataSource, String schema, Clock clock, JsonMapper jsonMapper) {
         this.dataSource = dataSource;
         this.schema = schema;
-        this.table = new JobTable(Sql.quoteSchema(schema), clock, new JobJson(jsonMapper));
+        var json = new JobJson(jsonMapper);
+        this.table = new JobTable(Sql.quoteSchema(schema), clock, json);
         this.servers = new ServerTable(Sql.quoteSchema(schema), clock);
+        this.recurringJobs = new RecurringJobTable(Sql.quoteSchema(schema), clock, json, table);
     }
 
     /**
@@ -101,7 +114,8 @@ public final class PostgresJobStorage implements JobStorage {
      * transaction of its own so that it stays atomic. Inside your transaction a claim keeps its jobs
      * locked until you commit. Creating a job whose id is taken throws
      * {@link io.github.kigsmtua.milau.core.storage.JobAlreadyExistsException} without aborting your
-     * transaction. Like the connection, the view is for one thread at a time.
+     * transaction; {@link JobStorage#createAll} runs under a savepoint, so a batch with a taken id
+     * leaves your transaction as it was. Like the connection, the view is for one thread at a time.
      *
      * @param connection an open connection to the same database, normally with auto-commit off
      * @return a storage bound to {@code connection}
@@ -114,6 +128,15 @@ public final class PostgresJobStorage implements JobStorage {
     public Job create(Job job) {
         Objects.requireNonNull(job, "job");
         return withConnection("create job " + job.id(), connection -> table.insert(connection, job));
+    }
+
+    @Override
+    public List<Job> createAll(List<Job> jobs) {
+        Objects.requireNonNull(jobs, "jobs");
+        if (jobs.isEmpty()) {
+            return List.of();
+        }
+        return withConnection("create " + jobs.size() + " jobs", connection -> table.insertAll(connection, jobs));
     }
 
     @Override
@@ -225,6 +248,47 @@ public final class PostgresJobStorage implements JobStorage {
         });
     }
 
+    // ---------------------------------------------------------------- recurring jobs
+
+    @Override
+    public RecurringJob saveRecurringJob(RecurringJobDefinition definition) {
+        Objects.requireNonNull(definition, "definition");
+        return withConnection("save recurring job " + definition.id(),
+                connection -> recurringJobs.save(connection, definition));
+    }
+
+    @Override
+    public Optional<RecurringJob> findRecurringJob(String id) {
+        Objects.requireNonNull(id, "id");
+        return withConnection("find recurring job " + id, connection -> recurringJobs.find(connection, id));
+    }
+
+    @Override
+    public Page<RecurringJob> findRecurringJobs(PageRequest page) {
+        Objects.requireNonNull(page, "page");
+        return withConnection("find recurring jobs", connection -> recurringJobs.findPage(connection, page));
+    }
+
+    @Override
+    public List<RecurringJob> findDueRecurringJobs(Instant dueBy, int limit) {
+        Objects.requireNonNull(dueBy, "dueBy");
+        requireLimit(limit);
+        return withConnection("find due recurring jobs", connection -> recurringJobs.findDue(connection, dueBy, limit));
+    }
+
+    @Override
+    public ScheduledRuns scheduleRecurringRuns(RecurringJob recurringJob, List<RecurringRun> runs, Instant nextRunAt) {
+        Objects.requireNonNull(recurringJob, "recurringJob");
+        return withConnection("schedule recurring job " + recurringJob.id(),
+                connection -> recurringJobs.scheduleRuns(connection, recurringJob, runs, nextRunAt));
+    }
+
+    @Override
+    public boolean deleteRecurringJob(String id) {
+        Objects.requireNonNull(id, "id");
+        return withConnection("delete recurring job " + id, connection -> recurringJobs.delete(connection, id));
+    }
+
     private static void requireLimit(int limit) {
         if (limit < 1 || limit > PageRequest.MAX_LIMIT) {
             throw new IllegalArgumentException(
@@ -326,6 +390,16 @@ public final class PostgresJobStorage implements JobStorage {
         public Job create(Job job) {
             Objects.requireNonNull(job, "job");
             return onConnection("create job " + job.id(), c -> table.insert(c, job));
+        }
+
+        @Override
+        public List<Job> createAll(List<Job> jobs) {
+            Objects.requireNonNull(jobs, "jobs");
+            if (jobs.isEmpty()) {
+                return List.of();
+            }
+            return onConnection("create " + jobs.size() + " jobs",
+                    c -> Sql.atomically(c, () -> table.insertAll(c, jobs)));
         }
 
         @Override

@@ -85,9 +85,11 @@ class PostgresJobStorageTest {
 
             assertThat(appliedMigrations(schema)).containsExactly(
                     Map.entry(1, SchemaMigrations.MIGRATIONS.get(0).checksum()),
-                    Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()));
+                    Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()),
+                    Map.entry(3, SchemaMigrations.MIGRATIONS.get(2).checksum()));
             assertThat(tables(schema)).containsExactlyInAnyOrder(
-                    "milau_jobs", "milau_servers", "milau_master", "milau_schema_migrations");
+                    "milau_jobs", "milau_servers", "milau_master", "milau_recurring_jobs", "milau_recurring_runs",
+                    "milau_schema_migrations");
         }
 
         @Test
@@ -372,6 +374,42 @@ class PostgresJobStorageTest {
             }
 
             assertThat(storage.find(other.id())).isPresent();
+        }
+
+        @Test
+        void aBatchWithATakenIdLeavesTheCallersTransactionAsItWas() throws SQLException {
+            Job existing = storage.create(TestJobs.enqueued(QUEUE, clock));
+            Job before = TestJobs.enqueued(QUEUE, clock);
+            Job fresh = TestJobs.enqueued(QUEUE, clock);
+            Job after = TestJobs.enqueued(QUEUE, clock);
+            try (Connection connection = dataSource.getConnection()) {
+                connection.setAutoCommit(false);
+                JobStorage view = storage.transactional(connection);
+                view.create(before);
+
+                assertThatThrownBy(() -> view.createAll(List.of(fresh, existing.withVersion(0))))
+                        .isInstanceOf(JobAlreadyExistsException.class);
+                view.createAll(List.of(after));
+                connection.commit();
+            }
+
+            assertThat(storage.find(before.id())).as("written before the batch").isPresent();
+            assertThat(storage.find(fresh.id())).as("rolled back with the batch").isEmpty();
+            assertThat(storage.find(after.id())).as("written after the batch").isPresent();
+        }
+
+        @Test
+        void aBatchCreatedInTheCallersTransactionCommitsWithIt() throws SQLException {
+            List<Job> jobs = List.of(TestJobs.enqueued(QUEUE, clock), TestJobs.enqueued(QUEUE, clock));
+            try (Connection connection = dataSource.getConnection()) {
+                connection.setAutoCommit(false);
+                storage.transactional(connection).createAll(jobs);
+                assertThat(storage.find(jobs.getFirst().id())).as("not visible before commit").isEmpty();
+                connection.rollback();
+            }
+
+            assertThat(storage.find(jobs.getFirst().id())).isEmpty();
+            assertThat(storage.find(jobs.getLast().id())).isEmpty();
         }
 
         @Test

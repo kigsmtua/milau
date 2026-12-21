@@ -17,7 +17,13 @@ import org.junit.jupiter.api.Test;
 
 class JobIdTest {
 
-    private static final Clock FIXED = Clock.fixed(Instant.parse("2026-12-21T10:15:30.123Z"), ZoneOffset.UTC);
+    /**
+     * A fixed clock a second ahead of every id this JVM has made. Ids are strictly increasing per
+     * JVM, so an id made from a clock behind an earlier id carries that id's time instead: a fixed
+     * instant would break as soon as real time passed it.
+     */
+    private static final Clock FIXED = Clock.fixed(
+            JobId.newId().timestamp().plusSeconds(1).plusMillis(123), ZoneOffset.UTC);
 
     @Test
     void newIdIsAVersion7UuidWithTheRfcVariant() {
@@ -29,7 +35,7 @@ class JobIdTest {
 
     @Test
     void newIdCarriesTheClocksMillisecond() {
-        assertThat(JobId.newId(FIXED).timestamp()).isEqualTo(Instant.parse("2026-12-21T10:15:30.123Z"));
+        assertThat(JobId.newId(FIXED).timestamp()).isEqualTo(FIXED.instant());
     }
 
     @Test

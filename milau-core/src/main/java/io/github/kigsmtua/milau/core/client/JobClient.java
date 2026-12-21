@@ -8,6 +8,8 @@ import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -18,6 +20,7 @@ import java.util.Objects;
  * JobId now = client.enqueue(new SendWelcomeEmail(42));
  * JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWelcomeEmail(43),
  *         JobOptions.defaults().withQueue("emails").withMaxRetries(3));
+ * List<JobId> many = client.enqueueAll(users.stream().map(u -> new SendWelcomeEmail(u.id())).toList());
  * }</pre>
  *
  * <p>The request's {@link JobType} becomes the job type and the request, written as JSON, becomes
@@ -71,6 +74,32 @@ public final class JobClient {
      */
     public JobId enqueue(JobRequest request, JobOptions options) {
         return storage.create(Job.enqueued(describe(request, options))).id();
+    }
+
+    /**
+     * Creates many jobs that are ready to run now, with the default options, in one storage call.
+     *
+     * @param requests the jobs' arguments, one job each; possibly none
+     * @return the new jobs' ids, in the order of the requests
+     */
+    public List<JobId> enqueueAll(Collection<? extends JobRequest> requests) {
+        return enqueueAll(requests, JobOptions.defaults());
+    }
+
+    /**
+     * Creates many jobs that are ready to run now, with the same options, in one storage call: every
+     * job is stored, or none is. Much faster than calling {@link #enqueue(JobRequest, JobOptions)}
+     * once per job; the PostgreSQL provider stores them with batched inserts.
+     *
+     * @param requests the jobs' arguments, one job each; possibly none
+     * @param options the queue, name, labels, metadata and retry limit of every job
+     * @return the new jobs' ids, in the order of the requests
+     */
+    public List<JobId> enqueueAll(Collection<? extends JobRequest> requests, JobOptions options) {
+        Objects.requireNonNull(requests, "requests");
+        Objects.requireNonNull(options, "options");
+        List<Job> jobs = requests.stream().map(request -> Job.enqueued(describe(request, options))).toList();
+        return storage.createAll(jobs).stream().map(Job::id).toList();
     }
 
     /**

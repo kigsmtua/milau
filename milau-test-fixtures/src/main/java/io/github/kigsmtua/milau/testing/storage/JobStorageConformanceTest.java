@@ -187,6 +187,64 @@ public abstract class JobStorageConformanceTest {
         assertThat(storage.find(JobId.newId(clock))).isEmpty();
     }
 
+    // ---------------------------------------------------------------- bulk create
+
+    /** A batch is stored at version 1, in the order given, and every job is found. */
+    @Test
+    public void createAllStoresEveryJobAtVersionOne() {
+        List<Job> jobs = new ArrayList<>();
+        for (int i = 0; i < 1_200; i++) {
+            jobs.add(i % 2 == 0
+                    ? TestJobs.enqueued(QUEUE, clock)
+                    : TestJobs.scheduled(QUEUE, clock, START.plusSeconds(i)));
+        }
+
+        List<Job> stored = storage.createAll(jobs);
+
+        assertThat(stored).containsExactlyElementsOf(jobs.stream().map(job -> job.withVersion(1)).toList());
+        for (Job job : stored) {
+            assertThat(storage.find(job.id())).contains(job);
+        }
+        assertThat(storage.findByState(ENQUEUED, PageRequest.first(1)).total()).isEqualTo(600);
+        assertThat(storage.findByState(SCHEDULED, PageRequest.first(1)).total()).isEqualTo(600);
+    }
+
+    /** An empty batch stores nothing. */
+    @Test
+    public void createAllOfNothingStoresNothing() {
+        assertThat(storage.createAll(List.of())).isEmpty();
+    }
+
+    /** A batch holding a taken id stores none of its jobs. */
+    @Test
+    public void createAllStoresNothingWhenAnIdIsTaken() {
+        Job existing = storage.create(TestJobs.enqueued(QUEUE, clock));
+        Job fresh = TestJobs.enqueued(QUEUE, clock);
+        Job duplicate = Job.enqueued(existing.descriptor());
+
+        assertThatThrownBy(() -> storage.createAll(List.of(fresh, duplicate)))
+                .isInstanceOf(JobAlreadyExistsException.class);
+
+        assertThat(storage.find(fresh.id())).isEmpty();
+        assertThat(storage.find(existing.id())).contains(existing);
+    }
+
+    /** A batch holding one id twice, or a job that is not new, stores none of its jobs. */
+    @Test
+    public void createAllRefusesABatchWithARepeatedIdOrAJobThatIsNotNew() {
+        Job fresh = TestJobs.enqueued(QUEUE, clock);
+        Job repeated = TestJobs.enqueued(QUEUE, clock);
+        Job notNew = TestJobs.enqueued(QUEUE, clock).withVersion(1);
+
+        assertThatThrownBy(() -> storage.createAll(List.of(fresh, repeated, repeated)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> storage.createAll(List.of(fresh, notNew)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(storage.find(fresh.id())).isEmpty();
+        assertThat(storage.find(repeated.id())).isEmpty();
+    }
+
     // ---------------------------------------------------------------- claim
 
     /** A claim moves an ENQUEUED job to PROCESSING under the claimer's lease and counts an attempt. */
@@ -1078,8 +1136,13 @@ public abstract class JobStorageConformanceTest {
         return owners;
     }
 
-    /** Starts {@code tasks} tasks on virtual threads at the same moment and waits for all of them. */
-    private static void runConcurrently(int tasks, IntConsumerTask task) {
+    /**
+     * Starts {@code tasks} tasks on virtual threads at the same moment and waits for all of them.
+     *
+     * @param tasks how many tasks to run
+     * @param task the task, given its index
+     */
+    protected static void runConcurrently(int tasks, IntConsumerTask task) {
         var start = new CountDownLatch(1);
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<?>> futures = IntStream.range(0, tasks)
@@ -1110,8 +1173,16 @@ public abstract class JobStorageConformanceTest {
         return jobs.stream().map(Job::id).toList();
     }
 
+    /** A task that {@link #runConcurrently} runs, given its index. */
     @FunctionalInterface
-    private interface IntConsumerTask {
+    protected interface IntConsumerTask {
+
+        /**
+         * Runs the task.
+         *
+         * @param index the task's index, from 0
+         * @throws Exception if the task fails
+         */
         void run(int index) throws Exception;
     }
 }

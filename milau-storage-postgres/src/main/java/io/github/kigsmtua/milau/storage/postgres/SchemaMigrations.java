@@ -37,7 +37,8 @@ final class SchemaMigrations {
      */
     static final List<Migration> MIGRATIONS = List.of(
             new Migration(1, "create jobs", "V1__create_jobs.sql"),
-            new Migration(2, "create servers", "V2__create_servers.sql"));
+            new Migration(2, "create servers", "V2__create_servers.sql"),
+            new Migration(3, "create recurring jobs", "V3__create_recurring_jobs.sql"));
 
     private static final Logger LOG = LoggerFactory.getLogger(SchemaMigrations.class);
     private static final String LOCK_PREFIX = "milau-schema-migrations:";

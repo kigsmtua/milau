@@ -22,6 +22,8 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -46,6 +48,19 @@ final class JobTable {
     /** How many columns {@link #JOB_COLUMNS} lists. */
     private static final int JOB_COLUMN_COUNT = 14;
 
+    /** The columns an insert writes, in the order {@link #setRow} sets them. */
+    private static final String INSERT_COLUMNS = "(id, type, queue, name, args, labels, metadata, max_retries, "
+            + "created_at, state, version, attempt, ready_at, lease_owner, lease_expires_at, updated_at, history)";
+
+    /** One row of an insert's values. */
+    private static final String INSERT_ROW = "(?, ?, ?, ?, ?, ?, ?::json, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::json)";
+
+    /**
+     * How many rows one batched insert writes: 500 rows of 17 parameters stays far below the
+     * protocol's limit of 65535 parameters per statement.
+     */
+    private static final int INSERT_BATCH = 500;
+
     private final Clock clock;
     private final JobJson json;
     private final String insert;
@@ -63,10 +78,7 @@ final class JobTable {
         this.json = Objects.requireNonNull(json, "json");
         String table = quotedSchema + ".milau_jobs";
         this.table = table;
-        insert = "insert into " + table + " (id, type, queue, name, args, labels, metadata, max_retries, "
-                + "created_at, state, version, attempt, ready_at, lease_owner, lease_expires_at, "
-                + "updated_at, history) "
-                + "values (?, ?, ?, ?, ?, ?, ?::json, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::json) "
+        insert = "insert into " + table + " " + INSERT_COLUMNS + " values " + INSERT_ROW + " "
                 // A taken id inserts nothing rather than raising an error, which would abort the
                 // caller's transaction when the job is created in one.
                 + "on conflict (id) do nothing";
@@ -92,34 +104,98 @@ final class JobTable {
     }
 
     Job insert(Connection connection, Job job) throws SQLException {
+        Job stored = requireNew(job).withVersion(1);
+        try (PreparedStatement statement = connection.prepareStatement(insert)) {
+            var arrays = new ArrayList<Array>(1);
+            try {
+                setRow(connection, statement, 1, stored, arrays);
+                if (statement.executeUpdate() == 0) {
+                    throw new JobAlreadyExistsException(job.id());
+                }
+            } finally {
+                free(arrays);
+            }
+        }
+        return stored;
+    }
+
+    /**
+     * Inserts many new jobs with multi-row inserts of up to {@value #INSERT_BATCH} rows each, one round
+     * trip per batch. Run it inside a transaction, or under a savepoint: when an id is taken it throws
+     * {@link JobAlreadyExistsException} after inserting the other jobs, which the caller must roll
+     * back.
+     */
+    List<Job> insertAll(Connection connection, List<Job> jobs) throws SQLException {
+        Objects.requireNonNull(jobs, "jobs");
+        var ids = new HashSet<UUID>();
+        var stored = new ArrayList<Job>(jobs.size());
+        for (Job job : jobs) {
+            if (!ids.add(requireNew(job).id().value())) {
+                throw new IllegalArgumentException("job " + job.id() + " appears twice in one batch");
+            }
+            stored.add(job.withVersion(1));
+        }
+        for (int from = 0; from < stored.size(); from += INSERT_BATCH) {
+            List<Job> batch = stored.subList(from, Math.min(from + INSERT_BATCH, stored.size()));
+            String sql = "insert into " + table + " " + INSERT_COLUMNS + " values "
+                    + String.join(", ", Collections.nCopies(batch.size(), INSERT_ROW))
+                    + " on conflict (id) do nothing returning id";
+            var inserted = new HashSet<UUID>(batch.size());
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                var arrays = new ArrayList<Array>(batch.size());
+                try {
+                    int index = 1;
+                    for (Job job : batch) {
+                        index = setRow(connection, statement, index, job, arrays);
+                    }
+                    try (ResultSet rows = statement.executeQuery()) {
+                        while (rows.next()) {
+                            inserted.add(rows.getObject(1, UUID.class));
+                        }
+                    }
+                } finally {
+                    free(arrays);
+                }
+            }
+            if (inserted.size() != batch.size()) {
+                Job taken = batch.stream().filter(job -> !inserted.contains(job.id().value())).findFirst().orElseThrow();
+                throw new JobAlreadyExistsException(taken.id());
+            }
+        }
+        return List.copyOf(stored);
+    }
+
+    private static Job requireNew(Job job) {
         Objects.requireNonNull(job, "job");
         if (job.version() != 0 || job.history().size() != 1) {
             throw new IllegalArgumentException("job " + job.id() + " is not new: version " + job.version()
                     + ", " + job.history().size() + " state changes");
         }
-        Job stored = job.withVersion(1);
-        JobDescriptor descriptor = stored.descriptor();
-        try (PreparedStatement statement = connection.prepareStatement(insert)) {
-            Array labels = connection.createArrayOf("text", descriptor.labels().toArray());
-            try {
-                statement.setObject(1, descriptor.id().value());
-                statement.setString(2, descriptor.type());
-                statement.setString(3, descriptor.queue());
-                statement.setString(4, descriptor.name());
-                statement.setString(5, descriptor.args());
-                statement.setArray(6, labels);
-                statement.setString(7, json.writeMetadata(descriptor.metadata()));
-                statement.setInt(8, descriptor.maxRetries());
-                statement.setObject(9, Sql.timestamp(descriptor.createdAt()));
-                setBookkeeping(statement, 10, stored);
-                if (statement.executeUpdate() == 0) {
-                    throw new JobAlreadyExistsException(job.id());
-                }
-            } finally {
-                labels.free();
-            }
+        return job;
+    }
+
+    /** Sets one row of an insert from {@code first} on, and returns the next parameter index. */
+    private int setRow(Connection connection, PreparedStatement statement, int first, Job job, List<Array> arrays)
+            throws SQLException {
+        JobDescriptor descriptor = job.descriptor();
+        Array labels = connection.createArrayOf("text", descriptor.labels().toArray());
+        arrays.add(labels);
+        statement.setObject(first, descriptor.id().value());
+        statement.setString(first + 1, descriptor.type());
+        statement.setString(first + 2, descriptor.queue());
+        statement.setString(first + 3, descriptor.name());
+        statement.setString(first + 4, descriptor.args());
+        statement.setArray(first + 5, labels);
+        statement.setString(first + 6, json.writeMetadata(descriptor.metadata()));
+        statement.setInt(first + 7, descriptor.maxRetries());
+        statement.setObject(first + 8, Sql.timestamp(descriptor.createdAt()));
+        return setBookkeeping(statement, first + 9, job);
+    }
+
+    private static void free(List<Array> arrays) throws SQLException {
+        for (Array array : arrays) {
+            array.free();
         }
-        return stored;
     }
 
     /**

@@ -47,6 +47,19 @@ public interface JobStorage {
     Job create(Job job);
 
     /**
+     * Stores many new jobs in one call: every job, or none. A provider stores them in as few round
+     * trips as it can, such as one batched insert, which makes this much faster than calling
+     * {@link #create} once per job.
+     *
+     * @param jobs new jobs, each at version 0 with a single state change, with distinct ids; possibly
+     *     none
+     * @return the stored jobs, at version 1, in the order given
+     * @throws JobAlreadyExistsException if a job with one of the ids exists; nothing is stored
+     * @throws IllegalArgumentException if a job is not new or two jobs share an id; nothing is stored
+     */
+    List<Job> createAll(List<Job> jobs);
+
+    /**
      * Atomically claims up to {@link ClaimRequest#limit()} claimable jobs from one queue: ENQUEUED
      * jobs, SCHEDULED jobs that are due, and PROCESSING jobs whose lease has expired. Each claimed
      * job is moved with {@link Job#claim}: it becomes PROCESSING with a new lease for the claimer and

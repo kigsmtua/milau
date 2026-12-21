@@ -13,7 +13,9 @@ dependencies {
     testImplementation(project(":milau-test-fixtures"))
 }
 
-// The documented job descriptor example is a test fixture, so the docs cannot drift from the code.
+// The documented job descriptor example and the cron conformance corpus are test fixtures, so the
+// docs cannot drift from the code.
 tasks.processTestResources {
     from(rootProject.layout.projectDirectory.file("docs/schemas/job-descriptor-v1.example.json"))
+    from(rootProject.layout.projectDirectory.file("docs/conformance/cron-v1.json"))
 }

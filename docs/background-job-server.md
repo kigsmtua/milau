@@ -32,7 +32,8 @@ server.close(); // graceful: finishes or hands back the running jobs
 | `retryFilter(RetryFilter)` | `RetryFilter.defaults()` | The retry policy. `withoutRetries()` turns retries off. |
 | `filter(JobFilter)` | none | Adds a job filter. |
 | `jsonMapper(JsonMapper)` | Jackson | Reads a job's args into its request class. |
-| `clock(Clock)` | system UTC | Dates retries. Storage's clock times everything else. |
+| `missedRunThreshold(Duration)` | 1 min | How late a recurring job's slot may be and still get its run. Older slots were missed, and the recurring job's missed-run policy decides about them. See [scheduling](scheduling.md#missed-runs). |
+| `clock(Clock)` | system UTC | Dates retries and recurring runs. Storage's clock times everything else. |
 | `name(String)` | host and pid | The server's name. Its id is the name plus a random suffix, and that id owns every lease the server holds. |
 
 ## How a job runs
@@ -92,10 +93,13 @@ Every `heartbeatInterval`, each server:
 - records a heartbeat in storage (`JobStorage.heartbeat`), which announces its id, name, queues and worker count;
 - tries to take or keep the master lease (`JobStorage.acquireMaster`). At most one server holds a valid master lease at any time. A master that stops is replaced once its lease (`serverTimeout`) expires, or at once if it shut down cleanly.
 
+When it starts, every server registers the recurring jobs its handlers declare with `@Recurring` (`RecurringJobStorage.saveRecurringJob`). If storage is unreachable, it keeps trying while it runs. A server whose handlers declare recurring jobs needs a storage that implements `RecurringJobStorage`.
+
 The master then runs maintenance:
 
 - **Forget silent servers:** servers with no heartbeat for `serverTimeout`.
 - **Recover orphaned jobs:** PROCESSING jobs whose lease expired (`JobStorage.findExpiredLeases`). Each goes back to ENQUEUED with the reason `lease expired: attempt N on server S stopped before it finished`. A job that crashed on its last allowed attempt goes to FAILED with type `milau.lease-expired`. Claims also retake expired leases directly, so recovery mainly records what happened and stops crash loops.
+- **Recurring jobs:** every `pollInterval`, make the runs of due [recurring jobs](scheduling.md), exactly once per slot.
 - **Retention:** delete SUCCEEDED jobs older than `succeededRetention` and DELETED jobs older than `deletedRetention` for good (`JobStorage.purge`). FAILED jobs are kept.
 
 ## Graceful shutdown
