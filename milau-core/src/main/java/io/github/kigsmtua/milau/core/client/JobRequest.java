@@ -1,6 +1,7 @@
 package io.github.kigsmtua.milau.core.client;
 
 import io.github.kigsmtua.milau.core.job.JobConstraints;
+import io.github.kigsmtua.milau.core.lambda.MethodCall;
 import java.util.Objects;
 
 /**
@@ -21,8 +22,8 @@ public interface JobRequest {
      *
      * @param requestType the request class
      * @return its job type
-     * @throws IllegalArgumentException if the class has no {@link JobType} annotation or the type
-     *     is invalid
+     * @throws IllegalArgumentException if the class has no {@link JobType} annotation, or the type
+     *     is invalid or the one reserved for lambda jobs, {@value MethodCall#JOB_TYPE}
      */
     static String typeOf(Class<? extends JobRequest> requestType) {
         Objects.requireNonNull(requestType, "requestType");
@@ -31,6 +32,11 @@ public interface JobRequest {
             throw new IllegalArgumentException(
                     requestType.getName() + " must be annotated with @" + JobType.class.getSimpleName());
         }
-        return JobConstraints.requireType(jobType.value());
+        String type = JobConstraints.requireType(jobType.value());
+        if (type.equals(MethodCall.JOB_TYPE)) {
+            throw new IllegalArgumentException(requestType.getName() + " uses the job type " + type
+                    + ", which is reserved for lambda jobs");
+        }
+        return type;
     }
 }

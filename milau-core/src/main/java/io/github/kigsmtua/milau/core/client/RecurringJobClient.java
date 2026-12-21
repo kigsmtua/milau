@@ -3,6 +3,9 @@ package io.github.kigsmtua.milau.core.client;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
+import io.github.kigsmtua.milau.core.lambda.JobLambdas;
+import io.github.kigsmtua.milau.core.lambda.MethodCall;
+import io.github.kigsmtua.milau.core.lambda.UnsupportedJobLambdaException;
 import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
@@ -11,6 +14,7 @@ import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
 import io.github.kigsmtua.milau.core.storage.RecurringJobNotFoundException;
 import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
+import java.io.Serializable;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.Optional;
@@ -27,6 +31,15 @@ import java.util.Optional;
  *         JobOptions.defaults().withQueue("sync"), MissedRunPolicy.SKIP);
  * recurring.trigger("reports.daily"); // one run now, outside the schedule
  * recurring.delete("inventory.sync");
+ * }</pre>
+ *
+ * <p>A recurring job can also be a lambda that calls one method, as with
+ * {@link JobClient#enqueue(JobLambda)}. Its arguments are computed once, when it is created or
+ * updated, and every run gets the same ones:
+ *
+ * <pre>{@code
+ * recurring.createOrUpdate("reports.daily", Schedule.cron("0 9 * * *", zone), () -> reports.rebuild("sales"));
+ * recurring.createOrUpdate("cache.evict", Schedule.every(Duration.ofMinutes(5)), Cache.class, Cache::evictExpired);
  * }</pre>
  *
  * <p>A recurring job is identified by its id. Creating one again with the same definition changes
@@ -168,5 +181,124 @@ public final class RecurringJobClient {
      */
     public Page<RecurringJob> list(PageRequest page) {
         return storage.findRecurringJobs(page);
+    }
+
+    // ------------------------------------------------------------------ lambda jobs
+
+    /**
+     * Creates or updates a recurring job that calls one method, with the default options and
+     * missed-run policy. The lambda's arguments are computed now and stored; every run gets them.
+     *
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param job the call every run makes, such as {@code () -> reports.rebuild("sales")}
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public RecurringJob createOrUpdate(String id, Schedule schedule, JobLambda job) {
+        return createOrUpdate(id, schedule, job, JobOptions.defaults());
+    }
+
+    /**
+     * Creates or updates a recurring job that calls one method, with the default missed-run policy,
+     * {@link MissedRunPolicy#RUN_ONCE}.
+     *
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param job the call every run makes
+     * @param options the queue, name, labels, metadata and retry limit of every run
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public RecurringJob createOrUpdate(String id, Schedule schedule, JobLambda job, JobOptions options) {
+        return createOrUpdate(id, schedule, job, options, MissedRunPolicy.RUN_ONCE);
+    }
+
+    /**
+     * Creates or updates a recurring job that calls one method. If one with this id exists and the
+     * definition, arguments included, is the same, nothing changes.
+     *
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param job the call every run makes
+     * @param options the queue, name, labels, metadata and retry limit of every run
+     * @param missedRunPolicy what to do about runs missed while no server was scheduling
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public RecurringJob createOrUpdate(String id, Schedule schedule, JobLambda job, JobOptions options,
+            MissedRunPolicy missedRunPolicy) {
+        return saveLambda(id, schedule, job, options, missedRunPolicy);
+    }
+
+    /**
+     * Creates or updates a recurring job that calls one method of a service the server resolves, with
+     * the default options and missed-run policy.
+     *
+     * @param <S> the service type
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param service the service type, which types the lambda's parameter
+     * @param job the call every run makes on the service
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public <S> RecurringJob createOrUpdate(String id, Schedule schedule, Class<S> service, IocJobLambda<S> job) {
+        return createOrUpdate(id, schedule, service, job, JobOptions.defaults());
+    }
+
+    /**
+     * Creates or updates a recurring job that calls one method of a service the server resolves, with
+     * the default missed-run policy, {@link MissedRunPolicy#RUN_ONCE}.
+     *
+     * @param <S> the service type
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param service the service type, which types the lambda's parameter
+     * @param job the call every run makes on the service
+     * @param options the queue, name, labels, metadata and retry limit of every run
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public <S> RecurringJob createOrUpdate(String id, Schedule schedule, Class<S> service, IocJobLambda<S> job,
+            JobOptions options) {
+        return createOrUpdate(id, schedule, service, job, options, MissedRunPolicy.RUN_ONCE);
+    }
+
+    /**
+     * Creates or updates a recurring job that calls one method of a service the server resolves.
+     *
+     * @param <S> the service type
+     * @param id the recurring job's stable id
+     * @param schedule when it runs
+     * @param service the service type, which types the lambda's parameter
+     * @param job the call every run makes on the service
+     * @param options the queue, name, labels, metadata and retry limit of every run
+     * @param missedRunPolicy what to do about runs missed while no server was scheduling
+     * @return the recurring job as stored
+     * @throws UnsupportedJobLambdaException if the lambda is not one method call Milau can store
+     */
+    public <S> RecurringJob createOrUpdate(String id, Schedule schedule, Class<S> service, IocJobLambda<S> job,
+            JobOptions options, MissedRunPolicy missedRunPolicy) {
+        Objects.requireNonNull(service, "service");
+        return saveLambda(id, schedule, job, options, missedRunPolicy);
+    }
+
+    private RecurringJob saveLambda(String id, Schedule schedule, Serializable job, JobOptions options,
+            MissedRunPolicy missedRunPolicy) {
+        Objects.requireNonNull(job, "job");
+        Objects.requireNonNull(options, "options");
+        MethodCall call = JobLambdas.toMethodCall(job, jsonMapper);
+        return storage.saveRecurringJob(new RecurringJobDefinition(
+                id,
+                schedule,
+                MethodCall.JOB_TYPE,
+                options.queue(),
+                Objects.requireNonNullElse(options.name(), call.displayName()),
+                call.toArgs(jsonMapper),
+                options.labels(),
+                options.metadata(),
+                options.maxRetries(),
+                missedRunPolicy));
     }
 }

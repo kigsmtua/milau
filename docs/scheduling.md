@@ -28,6 +28,7 @@ A recurring job has a stable **id** and a **definition**: a schedule, and the te
 | Operation | What it does |
 |---|---|
 | `createOrUpdate(id, schedule, request[, options[, missedRunPolicy]])` | Creates the recurring job, or updates the one with this id. Saving the same definition again changes nothing, so it is safe on every application start. If the schedule changed, the next run moves to the new schedule's first slot from now; any other change keeps the next run. |
+| `createOrUpdate(id, schedule, [serviceClass,] job[, options[, missedRunPolicy]])` | The same for a [lambda job](lambda-jobs.md), such as `() -> reports.rebuild("sales")`, or `Reports.class, r -> r.rebuild("sales")`. The lambda's arguments are worked out once, when the recurring job is created or updated, and every run gets them. |
 | `trigger(id)` | Creates one ENQUEUED run now, outside the schedule. |
 | `delete(id)` | Deletes the recurring job. Runs already made are kept and still run. |
 | `find(id)`, `list(page)` | Read recurring jobs; `list` pages by id. |

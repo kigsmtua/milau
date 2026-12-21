@@ -10,6 +10,9 @@ import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.StateChange;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
+import io.github.kigsmtua.milau.core.lambda.JobActivator;
+import io.github.kigsmtua.milau.core.lambda.MethodCall;
+import io.github.kigsmtua.milau.core.lambda.MethodJobRunner;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
@@ -72,6 +75,10 @@ import org.slf4j.LoggerFactory;
  *       lease has expired. A job therefore never runs on two servers at once while its lease is
  *       valid, as long as handlers stop when interrupted and the servers' clocks agree within a
  *       fifth of the lease.
+ *   <li><b>Lambda jobs.</b> Jobs of type {@value MethodCall#JOB_TYPE}, made from a
+ *       {@link io.github.kigsmtua.milau.core.client.JobLambda} or
+ *       {@link io.github.kigsmtua.milau.core.client.IocJobLambda}, need no handler: the server calls the
+ *       method they name, on an object its {@link JobActivator} supplies unless the method is static.
  *   <li><b>Outcome.</b> A handler that returns completes the job (SUCCEEDED). One that throws is a
  *       failed attempt: the {@link JobFilter}s decide between a retry and FAILED, and the default
  *       {@link RetryFilter} retries with exponential back-off until the job's
@@ -125,6 +132,7 @@ public final class BackgroundJobServer implements AutoCloseable {
     private final JobStorage storage;
     private final JobHandlerRegistry handlers;
     private final JsonMapper jsonMapper;
+    private final MethodJobRunner methodJobRunner;
     private final Clock clock;
     private final ServerInfo info;
     private final Duration pollInterval;
@@ -159,6 +167,9 @@ public final class BackgroundJobServer implements AutoCloseable {
         this.storage = builder.storage;
         this.handlers = builder.handlers;
         this.jsonMapper = builder.jsonMapper == null ? new JacksonJsonMapper() : builder.jsonMapper;
+        ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
+        this.methodJobRunner = new MethodJobRunner(builder.jobActivator, jsonMapper,
+                contextLoader == null ? BackgroundJobServer.class.getClassLoader() : contextLoader);
         this.clock = builder.clock;
         String name = builder.name == null ? defaultName() : builder.name;
         this.info = new ServerInfo(newServerId(name), name, builder.queues, builder.workerCount);
@@ -226,6 +237,16 @@ public final class BackgroundJobServer implements AutoCloseable {
      */
     public static Builder builder(JobStorage storage, JobHandlerRegistry handlers) {
         return new Builder(storage, handlers);
+    }
+
+    /**
+     * Starts configuring a server without handlers, which runs only lambda jobs.
+     *
+     * @param storage where jobs are claimed from and their outcome is stored
+     * @return a builder with the defaults
+     */
+    public static Builder builder(JobStorage storage) {
+        return new Builder(storage, JobHandlerRegistry.builder().build());
     }
 
     /**
@@ -455,10 +476,14 @@ public final class BackgroundJobServer implements AutoCloseable {
                     for (JobFilter filter : filters) {
                         filter.beforeRun(job);
                     }
-                    JobHandlerRegistry.Registration<?> registration = handlers.find(job.type())
-                            .orElseThrow(() -> new IllegalStateException(
-                                    "no handler is registered for job type " + job.type()));
-                    registration.run(job, jsonMapper);
+                    if (MethodCall.JOB_TYPE.equals(job.type())) {
+                        methodJobRunner.run(job);
+                    } else {
+                        JobHandlerRegistry.Registration<?> registration = handlers.find(job.type())
+                                .orElseThrow(() -> new IllegalStateException(
+                                        "no handler is registered for job type " + job.type()));
+                        registration.run(job, jsonMapper);
+                    }
                     return null;
                 });
             } catch (Exception | Error e) {
@@ -795,6 +820,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         private RetryFilter retryFilter = RetryFilter.defaults();
         private final List<JobFilter> filters = new ArrayList<>();
         private JsonMapper jsonMapper;
+        private JobActivator jobActivator = JobActivator.noArgConstructor();
         private Clock clock = Clock.systemUTC();
         private String name;
 
@@ -986,8 +1012,20 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
 
         /**
-         * Sets the JSON mapper that reads a job's args into its request class. Default
-         * {@link JacksonJsonMapper}.
+         * Sets what supplies the objects lambda jobs call their methods on, such as an IoC container's
+         * bean lookup. Default {@link JobActivator#noArgConstructor()}, a new instance per run.
+         *
+         * @param newJobActivator the activator
+         * @return this builder
+         */
+        public Builder jobActivator(JobActivator newJobActivator) {
+            this.jobActivator = Objects.requireNonNull(newJobActivator, "jobActivator");
+            return this;
+        }
+
+        /**
+         * Sets the JSON mapper that reads a job's args into its request class, and a lambda job's
+         * arguments into its method's parameter types. Default {@link JacksonJsonMapper}.
          *
          * @param newJsonMapper the mapper
          * @return this builder

@@ -8,6 +8,8 @@ postgresql = "42.7.15"
 hikaricp = "7.1.0"
 jedis = "8.1.0"
 spring-boot = "4.2.1"
+# Only for the Kotlin lambda corpus in milau-core's tests; no published module depends on Kotlin.
+kotlin = "2.4.21"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -27,3 +29,7 @@ hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
 jedis = { module = "redis.clients:jedis", version.ref = "jedis" }
 spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
 spring-boot-test = { module = "org.springframework.boot:spring-boot-test", version.ref = "spring-boot" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
