@@ -16,6 +16,8 @@ BackgroundJobServer server = BackgroundJobServer.builder(storage, handlers)
 server.close(); // graceful: finishes or hands back the running jobs
 ```
 
+Every server also runs [lambda jobs](lambda-jobs.md) (type `jvm:method`), which need no handler. `BackgroundJobServer.builder(storage)` makes a server with no handlers, which runs only those.
+
 ## Options
 
 | Option | Default | What it does |
@@ -31,7 +33,8 @@ server.close(); // graceful: finishes or hands back the running jobs
 | `deletedRetention(Duration)` | 36 h | How long DELETED jobs are kept, and can be restored, before they are removed for good. |
 | `retryFilter(RetryFilter)` | `RetryFilter.defaults()` | The retry policy. `withoutRetries()` turns retries off. |
 | `filter(JobFilter)` | none | Adds a job filter. |
-| `jsonMapper(JsonMapper)` | Jackson | Reads a job's args into its request class. |
+| `jsonMapper(JsonMapper)` | Jackson | Reads a job's args into its request class, and a lambda job's arguments into its method's parameter types. |
+| `jobActivator(JobActivator)` | `JobActivator.noArgConstructor()` | Supplies the object a [lambda job](lambda-jobs.md)'s method is called on, such as a bean from an IoC container. |
 | `missedRunThreshold(Duration)` | 1 min, or a master takeover if longer | How late a recurring job's slot may be and still get its run. Older slots were missed, and the recurring job's missed-run policy decides about them. It must be longer than a master takeover (`serverTimeout` + `heartbeatInterval` + `pollInterval`); `build()` rejects a shorter one. See [scheduling](scheduling.md#missed-runs). |
 | `clock(Clock)` | system UTC | Dates retries and recurring runs. Storage's clock times everything else. |
 | `name(String)` | host and pid | The server's name. Its id is the name plus a random suffix, and that id owns every lease the server holds. |
@@ -39,7 +42,7 @@ server.close(); // graceful: finishes or hands back the running jobs
 ## How a job runs
 
 1. **Claim.** One poller per queue waits for a free worker permit. The pollers share a `Semaphore` with `workerCount` permits. A poller claims as many jobs as it holds permits, up to 100, through the storage's atomic leased claim (`JobStorage.claim`). When the queue has fewer jobs than that, the poller hands back the spare permits and sleeps for `pollInterval`.
-2. **Run.** Each claimed job starts on its own virtual thread. The server binds the job's `JobContext` in a `ScopedValue`, runs the filters' `beforeRun`, reads the args into the request class and calls the handler. Code anywhere under the handler can read the context with `JobContext.current()`.
+2. **Run.** Each claimed job starts on its own virtual thread. The server binds the job's `JobContext` in a `ScopedValue`, runs the filters' `beforeRun`, reads the args into the request class and calls the handler. For a [lambda job](lambda-jobs.md#running-lambda-jobs) it calls the job's method instead, on an object from the `JobActivator`. Code anywhere under the handler can read the context with `JobContext.current()`.
 3. **Keep the lease.** While the handler runs, a second virtual thread renews the job's lease every third of `leaseDuration`. When a renewal fails because storage is unreachable, it retries every twentieth of the lease.
 4. **Store the outcome.** If the handler returns, the job becomes SUCCEEDED. If it throws, the attempt failed and the filters decide what happens next (see below). The lease renewals and the outcome are written under one lock, each based on the job as the previous write returned it, so they never conflict with each other on the job's version. While storage is unreachable, the outcome write is retried until the lease runs out.
 
@@ -117,6 +120,8 @@ The server uses Java 25 features that are final, never preview ones:
 
 - **Virtual threads** for every job, lease keeper, poller and the heartbeat. Blocking JDBC calls are cheap, and `synchronized` no longer pins a carrier thread (JEP 491).
 - **`ScopedValue`** (final in Java 25, JEP 506) for `JobContext.current()`.
+- **The class-file API** (`java.lang.classfile`, final in Java 24, JEP 484) to read [lambda jobs](lambda-jobs.md) from their bytecode, and `MethodHandle`s to call their methods.
+- **`ClassValue`** to cache what is learnt per class: lambda bytecode reads, and the default activator's constructors.
 - **`Semaphore`** for the concurrency limit, and `ReentrantLock` and `CountDownLatch` for coordination.
 
 Structured concurrency (`StructuredTaskScope`) is still a preview API in Java 25, so the server uses an `ExecutorService` per kind of task (`Executors.newThreadPerTaskExecutor` over a virtual-thread factory) instead.

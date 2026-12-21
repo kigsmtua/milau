@@ -71,3 +71,17 @@ record SendWelcomeEmail(long userId, String locale, BigDecimal discount) impleme
 ```
 
 A handler in another language registers for `email.send-welcome` and reads the same `args` object.
+
+## Lambda jobs: the reserved type `jvm:method`
+
+A job written as a Java or Kotlin lambda, such as `client.enqueue(() -> mailer.sendWelcome(42, "en-GB"))`, has the type `jvm:method`. Its `args` name a JVM method and hold its arguments:
+
+```json
+"args": {
+  "handler": "com.acme.Mailer#sendWelcome(long,java.lang.String)",
+  "argumentTypes": ["long", "java.lang.String"],
+  "arguments": [42, "en-GB"]
+}
+```
+
+Only a JVM runs these jobs, but any reader can read them. No handler may register `jvm:method`. See [lambda jobs](lambda-jobs.md).
