@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test on JDK ${{ matrix.java }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 25 is the latest LTS and the minimum Milau users need; 27 is the newest GA JDK.
+        java: [25, 27]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Code always compiles with the JDK 25 toolchain (release 25). The matrix JDK runs
+      # Gradle and the tests, so the build is checked on both JDKs.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            ${{ matrix.java }}
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Testcontainers starts PostgreSQL and Redis through the runner's Docker.
+      - name: Build and test
+        run: >-
+          ./gradlew build
+          -Pmilau.testJavaVersion=${{ matrix.java }}
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64,JAVA_HOME_${{ matrix.java }}_X64
+          -Porg.gradle.java.installations.auto-download=false
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-jdk${{ matrix.java }}
+          path: '**/build/reports/tests/'
