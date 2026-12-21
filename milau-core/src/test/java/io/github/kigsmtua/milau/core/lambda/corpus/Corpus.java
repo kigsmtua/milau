@@ -72,6 +72,9 @@ public final class Corpus {
         /** For {@code this.prefix} reads. */
         public String prefix = "Dr.";
 
+        /** A final field initialized with a constant: javac reads {@code greeter.SALUTATION} as the constant. */
+        public final String SALUTATION = "Dear";
+
         public void greet(String name) {
             record("greet", name);
         }

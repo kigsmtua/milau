@@ -122,6 +122,18 @@ class JobLambdasTest {
     }
 
     @Test
+    void qualifiedReadsOfConstantFinalFields() throws Exception {
+        // javac compiles `this.title` and `greeter.SALUTATION` as a null check of the object
+        // (Objects.requireNonNull, result discarded) followed by the constant.
+        Greeter greeter = new Greeter();
+
+        assertThat(run(() -> greeter.greet(this.title))).isEqualTo(invocation("greet", "Prof."));
+        assertThat(run(() -> greeter.greet(greeter.SALUTATION))).isEqualTo(invocation("greet", "Dear"));
+        assertRejected(() -> greeter.greet(java.util.Objects.requireNonNull(title)),
+                "it uses the result of Objects.requireNonNull()");
+    }
+
+    @Test
     void staticFieldsAreReadWhenTheJobIsCreated() throws Exception {
         Greeter greeter = new Greeter();
         StaticJobs.current = "at enqueue";

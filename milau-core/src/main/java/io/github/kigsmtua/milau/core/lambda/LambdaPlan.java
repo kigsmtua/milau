@@ -361,6 +361,8 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
 
             private final Map<Integer, Value> locals;
             private final Deque<Value> stack = new ArrayDeque<>();
+            /** What {@code Objects.requireNonNull} returns: only discarding it is understood. */
+            private final Value nullChecked = new Value(new Expr.Const(null), TypeKind.REFERENCE);
             private Call call;
 
             BodyReader(Map<Integer, Value> locals) {
@@ -433,6 +435,9 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
 
             /** A value used as input to something else: the call's result cannot be. */
             private Value usable(Value value) {
+                if (value == nullChecked) {
+                    throw reject("it uses the result of Objects.requireNonNull()");
+                }
                 if (value.expr() instanceof Expr.Result) {
                     throw reject("it uses the result of " + describe(call.owner(), call.name()));
                 }
@@ -527,6 +532,18 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
                     for (int i = 0; i < type.parameterCount(); i++) {
                         pop();
                     }
+                    return;
+                }
+                if (opcode == Opcode.INVOKESTATIC && owner.equals("java/util/Objects")
+                        && name.equals("requireNonNull") && type.parameterCount() == 1) {
+                    // javac's null check of the object in a qualified read of a constant final field
+                    // (`this.tenant`, `order.ID`): requireNonNull(object); pop; ldc constant.
+                    Value target = usable(pop());
+                    if (target.expr().uses(Expr.Service.class)) {
+                        throw reject("it reads a field of the service the job runs on;"
+                                + " only the method call may use the service");
+                    }
+                    stack.push(nullChecked);
                     return;
                 }
                 if (call != null) {
