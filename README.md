@@ -1,15 +1,19 @@
 # Milau
-[![Build Status](https://travis-ci.org/kigsmtua/milau.svg?branch=master)](https://travis-ci.org/kigsmtua/milau) [![License MIT](https://img.shields.io/github/license/mashape/apistatus.svg)](https://github.com/kigsmtua/milau/blob/master/LICENSE) [![Maintainability](https://api.codeclimate.com/v1/badges/c092be6110abdbb2857d/maintainability)](https://codeclimate.com/github/kigsmtua/milau/maintainability) [![codecov](https://codecov.io/gh/kigsmtua/milau/branch/master/graph/badge.svg)](https://codecov.io/gh/kigsmtua/milau)
+[![License MIT](https://img.shields.io/github/license/mashape/apistatus.svg)](https://github.com/kigsmtua/milau/blob/master/LICENSE) [![Maintainability](https://api.codeclimate.com/v1/badges/c092be6110abdbb2857d/maintainability)](https://codeclimate.com/github/kigsmtua/milau/maintainability) [![codecov](https://codecov.io/gh/kigsmtua/milau/branch/master/graph/badge.svg)](https://codecov.io/gh/kigsmtua/milau)
 
 
 > A distributed task queue supporting priorities and time based exection based on redis. Named after the famous milau bridge (yes architecture fascinates me)
 > The worker only supports one queue and uses Traditional threads based on CPU count (Work is in progress to make it support multiple queues)
 
+**Status: prototype.** Milau's core is being rewritten as 1.0. Until then, know how the current code behaves:
+> - Jobs can be lost. A job is acknowledged before it runs, so a crash mid-job loses it.
+> - There are no retries. A job that fails is gone after one attempt.
+> - Run only one worker per queue. Several workers on the same queue run the same jobs repeatedly.
+
 **Features**
-> 1. At least once delivery
-> 2. Jobs are executed at only a specified time in future.
-> 3. Each job has 3 queues associated with it
-> 4. Redis is the only supported backend
+> 1. Jobs are executed at only a specified time in future.
+> 2. Each job has 3 queues associated with it
+> 3. Redis is the only supported backend
 
 **Installation**
 

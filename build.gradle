@@ -31,30 +31,31 @@ repositories {
 }
 
 dependencies {
-    compile group: 'redis.clients', name: 'jedis', version: '2.9.0'
-    compile group: 'ch.qos.logback', name: 'logback-core', version: '1.2.3'
-    testCompile group: 'ch.qos.logback', name: 'logback-classic', version: '1.2.3'
-    compile group: 'com.fasterxml.jackson.core', name: 'jackson-core', version: '2.9.6'
-    compile group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version: '2.9.6'
-    compile group: 'co.paralleluniverse', name: 'quasar-core', version: '0.7.5'
-    compile group: 'org.slf4j', name: 'slf4j-api', version: '1.7.25'
-    compile 'com.google.guava:guava:23.0'
-    testCompile 'junit:junit:4.12'
-    testCompile group: 'org.mockito', name: 'mockito-all', version: '1.10.19'
+    implementation group: 'redis.clients', name: 'jedis', version: '2.9.0'
+    implementation group: 'ch.qos.logback', name: 'logback-core', version: '1.2.3'
+    testImplementation group: 'ch.qos.logback', name: 'logback-classic', version: '1.2.3'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-core', version: '2.9.6'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version: '2.9.6'
+    implementation group: 'co.paralleluniverse', name: 'quasar-core', version: '0.7.5'
+    implementation group: 'org.slf4j', name: 'slf4j-api', version: '1.7.25'
+    implementation 'com.google.guava:guava:23.0'
+    testImplementation 'junit:junit:4.12'
+    testImplementation 'org.testcontainers:testcontainers:1.21.4'
+    testImplementation group: 'org.mockito', name: 'mockito-all', version: '1.10.19'
 }
 
 jar {
     manifest {
         attributes('Implementation-Title': project.name,
-                   'Class-Path': configurations.compile.collect { it.getName() }.join(' '),
+                   'Class-Path': configurations.runtimeClasspath.collect { it.getName() }.join(' '),
                    'Implementation-Version': project.version)
     }
 }
 
 jacocoTestReport {
     reports {
-        xml.enabled true
-        html.enabled false
+        xml.required = true
+        html.required = false
     }
 }
 
@@ -67,12 +68,12 @@ test {
 
 task sourceJar(type: Jar) {
     from sourceSets.main.allJava
-    classifier = 'sources'
+    archiveClassifier = 'sources'
 }
 
 task javadocJar(type: Jar) {
     from javadoc
-    classifier = 'javadoc'
+    archiveClassifier = 'javadoc'
 }
 
 artifacts {
@@ -140,7 +141,5 @@ signing {
 }
 
 javadoc {
-    if(JavaVersion.current().isJava9Compatible()) {
-        options.addBooleanOption('html4', true)
-    }
+    options.addBooleanOption('Xdoclint:none', true)
 }
