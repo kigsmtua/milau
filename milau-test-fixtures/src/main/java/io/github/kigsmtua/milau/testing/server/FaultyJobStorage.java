@@ -92,6 +92,11 @@ public final class FaultyJobStorage implements JobStorage {
     }
 
     @Override
+    public Job release(Job job, String reason) {
+        return call(() -> delegate.release(job, reason));
+    }
+
+    @Override
     public Job delete(Job job, String reason) {
         return call(() -> delegate.delete(job, reason));
     }

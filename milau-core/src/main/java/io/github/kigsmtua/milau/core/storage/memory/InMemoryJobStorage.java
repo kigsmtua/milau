@@ -147,6 +147,12 @@ public final class InMemoryJobStorage implements JobStorage {
     }
 
     @Override
+    public Job release(Job job, String reason) {
+        Objects.requireNonNull(reason, "reason");
+        return write(job, stored -> stored.release(clock.instant(), reason));
+    }
+
+    @Override
     public Job delete(Job job, String reason) {
         Objects.requireNonNull(reason, "reason");
         return write(job, stored -> stored.delete(clock.instant(), reason));

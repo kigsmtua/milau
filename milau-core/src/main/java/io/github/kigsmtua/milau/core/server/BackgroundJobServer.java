@@ -78,22 +78,17 @@ import org.slf4j.LoggerFactory;
  *       heartbeat in storage and tries to take or keep the master lease. The one master forgets
  *       servers silent for {@code serverTimeout}, recovers orphaned jobs (PROCESSING jobs whose
  *       lease expired go back to ENQUEUED, or to FAILED if that was their last attempt), and deletes
- *       SUCCEEDED jobs older than {@code succeededRetention}. FAILED jobs are kept.
+ *       SUCCEEDED jobs older than {@code succeededRetention} and DELETED jobs older than
+ *       {@code deletedRetention}. FAILED jobs are kept.
  *   <li><b>Shutdown.</b> {@link #close()} stops claiming, waits up to {@code shutdownTimeout} for
- *       running jobs, then interrupts the rest and releases their leases (back to ENQUEUED) so
- *       another server picks them up at once.
+ *       running jobs, then interrupts the rest and releases them (back to ENQUEUED, without using up
+ *       an attempt) so another server picks them up at once.
  * </ul>
  *
  * <p>A handler can read its job's id, attempt and labels from {@link JobContext#current()}, which the
  * server binds in a {@link ScopedValue} for the duration of the job. Thread-safe.
  */
 public final class BackgroundJobServer implements AutoCloseable {
-
-    /**
-     * How a claim, and the master's recovery, explain moving a job whose lease expired back to
-     * ENQUEUED.
-     */
-    private static final String LEASE_EXPIRED_REASON = "lease expired";
 
     /** The {@link JobFailure#type()} of a job whose server stopped before it finished. */
     public static final String LEASE_EXPIRED_FAILURE = "milau.lease-expired";
@@ -130,6 +125,7 @@ public final class BackgroundJobServer implements AutoCloseable {
     private final Duration serverTimeout;
     private final Duration shutdownTimeout;
     private final Duration succeededRetention;
+    private final Duration deletedRetention;
     private final List<JobFilter> filters;
     private final int claimBatch;
 
@@ -166,6 +162,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
         this.shutdownTimeout = builder.shutdownTimeout;
         this.succeededRetention = builder.succeededRetention;
+        this.deletedRetention = builder.deletedRetention;
         var allFilters = new ArrayList<JobFilter>();
         if (builder.retryFilter != null) {
             allFilters.add(builder.retryFilter);
@@ -446,7 +443,7 @@ public final class BackgroundJobServer implements AutoCloseable {
             LOG.info("Job {} attempt {} stopped after this server lost its lease; it runs again elsewhere",
                     job.id(), job.attempt());
         } else if (running.isStopped()) {
-            settle(running, stored -> storage.enqueue(stored, "server " + info.id() + " shut down"),
+            settle(running, stored -> storage.release(stored, "server " + info.id() + " shut down"),
                     "release");
         } else {
             switch (decide(job, failure)) {
@@ -576,18 +573,23 @@ public final class BackgroundJobServer implements AutoCloseable {
                 LOG.info("Forgot {} Milau servers silent for {}", forgotten, serverTimeout);
             }
             recoverOrphans();
-            for (int batch = 0; batch < MAINTENANCE_BATCHES; batch++) {
-                int purged = storage.purge(JobState.SUCCEEDED, succeededRetention, PURGE_BATCH_SIZE);
-                if (purged > 0) {
-                    LOG.debug("Deleted {} SUCCEEDED jobs older than {}", purged, succeededRetention);
-                }
-                if (purged < PURGE_BATCH_SIZE) {
-                    break;
-                }
-            }
+            purge(JobState.SUCCEEDED, succeededRetention);
+            purge(JobState.DELETED, deletedRetention);
         } catch (RuntimeException e) {
             LOG.warn("Milau master {} could not finish maintenance; trying again in {}",
                     info.id(), heartbeatInterval, e);
+        }
+    }
+
+    private void purge(JobState state, Duration retention) {
+        for (int batch = 0; batch < MAINTENANCE_BATCHES; batch++) {
+            int purged = storage.purge(state, retention, PURGE_BATCH_SIZE);
+            if (purged > 0) {
+                LOG.debug("Deleted {} {} jobs older than {}", purged, state, retention);
+            }
+            if (purged < PURGE_BATCH_SIZE) {
+                return;
+            }
         }
     }
 
@@ -610,7 +612,7 @@ public final class BackgroundJobServer implements AutoCloseable {
                 storage.fail(orphan, leaseExpired(orphan.attempt(), "it was the job's last attempt"));
                 LOG.warn("Job {} failed: server {} stopped during its last attempt", orphan.id(), owner);
             } else {
-                storage.enqueue(orphan, LEASE_EXPIRED_REASON + ": attempt " + orphan.attempt() + " on server " + owner
+                storage.enqueue(orphan, Job.REASON_LEASE_EXPIRED + ": attempt " + orphan.attempt() + " on server " + owner
                         + " stopped before it finished");
                 LOG.info("Recovered job {}: server {} stopped during attempt {}", orphan.id(), owner,
                         orphan.attempt());
@@ -634,7 +636,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         return size >= 3
                 && history.get(size - 3) instanceof StateChange.Processing
                 && history.get(size - 2) instanceof StateChange.Enqueued requeued
-                && requeued.reason().startsWith(LEASE_EXPIRED_REASON);
+                && requeued.reason().startsWith(Job.REASON_LEASE_EXPIRED);
     }
 
     private static JobFailure leaseExpired(int attempt, String why) {
@@ -706,6 +708,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         private Duration serverTimeout;
         private Duration shutdownTimeout = Duration.ofSeconds(30);
         private Duration succeededRetention = Duration.ofHours(36);
+        private Duration deletedRetention = Duration.ofHours(36);
         private RetryFilter retryFilter = RetryFilter.defaults();
         private final List<JobFilter> filters = new ArrayList<>();
         private JsonMapper jsonMapper;
@@ -832,6 +835,18 @@ public final class BackgroundJobServer implements AutoCloseable {
          */
         public Builder succeededRetention(Duration newSucceededRetention) {
             this.succeededRetention = notNegative(newSucceededRetention, "succeededRetention");
+            return this;
+        }
+
+        /**
+         * Sets how long DELETED jobs are kept, restorable, before the master removes them for good.
+         * Default 36 hours.
+         *
+         * @param newDeletedRetention not negative
+         * @return this builder
+         */
+        public Builder deletedRetention(Duration newDeletedRetention) {
+            this.deletedRetention = notNegative(newDeletedRetention, "deletedRetention");
             return this;
         }
 

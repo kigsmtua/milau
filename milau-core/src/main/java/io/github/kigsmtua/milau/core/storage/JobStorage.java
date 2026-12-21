@@ -117,6 +117,20 @@ public interface JobStorage {
     Job enqueue(Job job, String reason);
 
     /**
+     * Hands a PROCESSING job back without counting its attempt, with {@link Job#release}: it moves to
+     * ENQUEUED, its lease is released and the attempt its claim counted is taken back, so the next
+     * claim starts the same attempt again. A server calls it for a job it stopped because the server
+     * shuts down.
+     *
+     * @param job the job as the lease holder last read it
+     * @param reason why
+     * @return the stored, enqueued job
+     * @throws JobVersionConflictException if the job changed since it was read
+     * @throws IllegalStateException if the job is not PROCESSING
+     */
+    Job release(Job job, String reason);
+
+    /**
      * Moves a job to DELETED and releases any lease. The job stays stored, is never claimed and can
      * be restored with {@link #enqueue} or {@link #reschedule}.
      *

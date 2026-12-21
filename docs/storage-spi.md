@@ -13,6 +13,7 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 | `fail(job, failure)` | `PROCESSING` → `FAILED`, and releases the lease. |
 | `reschedule(job, at, reason)` | → `SCHEDULED`, due at `at`, and releases any lease. This is how a retry with back-off is stored. |
 | `enqueue(job, reason)` | → `ENQUEUED`, and releases any lease. |
+| `release(job, reason)` | `PROCESSING` → `ENQUEUED`, releases the lease and takes back the attempt the claim counted. A server uses it for a job it stopped at shutdown. |
 | `delete(job, reason)` | → `DELETED`, and releases any lease. The job is kept and can be restored. |
 | `find(id)` | Reads one job. |
 | `findByState(state, page)` | Reads one page of the jobs in a state, oldest first, with the total count. |

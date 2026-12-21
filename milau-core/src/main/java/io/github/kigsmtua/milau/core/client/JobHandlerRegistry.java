@@ -72,8 +72,7 @@ public final class JobHandlerRegistry {
         }
 
         /**
-         * Reads the job's args into the request class and runs the handler, with the job's
-         * {@link JobContext} bound as {@link JobContext#current()}.
+         * Reads the job's args into the request class and runs the handler.
          *
          * @param job the job to run, of this registration's type
          * @param jsonMapper reads the args
@@ -85,11 +84,7 @@ public final class JobHandlerRegistry {
                         "job " + job.id() + " has type " + job.type() + ", not " + type);
             }
             R request = jsonMapper.fromJson(job.args(), requestType);
-            JobContext context = JobContext.of(job);
-            context.call(() -> {
-                handler.handle(request, context);
-                return null;
-            });
+            handler.handle(request, JobContext.of(job));
         }
     }
 

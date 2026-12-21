@@ -149,6 +149,11 @@ public final class PostgresJobStorage implements JobStorage {
     }
 
     @Override
+    public Job release(Job job, String reason) {
+        return write(this::withConnection, job, releasing(reason));
+    }
+
+    @Override
     public Job delete(Job job, String reason) {
         return write(this::withConnection, job, deleting(reason));
     }
@@ -298,6 +303,11 @@ public final class PostgresJobStorage implements JobStorage {
         return stored -> stored.enqueue(table.clock().instant(), reason);
     }
 
+    private UnaryOperator<Job> releasing(String reason) {
+        Objects.requireNonNull(reason, "reason");
+        return stored -> stored.release(table.clock().instant(), reason);
+    }
+
     private UnaryOperator<Job> deleting(String reason) {
         Objects.requireNonNull(reason, "reason");
         return stored -> stored.delete(table.clock().instant(), reason);
@@ -348,6 +358,11 @@ public final class PostgresJobStorage implements JobStorage {
         @Override
         public Job enqueue(Job job, String reason) {
             return write(this::onConnection, job, enqueuing(reason));
+        }
+
+        @Override
+        public Job release(Job job, String reason) {
+            return write(this::onConnection, job, releasing(reason));
         }
 
         @Override

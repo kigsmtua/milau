@@ -28,6 +28,7 @@ server.close(); // graceful: finishes or hands back the running jobs
 | `serverTimeout(Duration)` | 4 heartbeats | How long a silent server is kept in the registry. This is also the master lease. |
 | `shutdownTimeout(Duration)` | 30 s | How long `close()` waits for running jobs before it interrupts them. |
 | `succeededRetention(Duration)` | 36 h | How long SUCCEEDED jobs are kept. FAILED jobs are kept until someone deletes or retries them. |
+| `deletedRetention(Duration)` | 36 h | How long DELETED jobs are kept, and can be restored, before they are removed for good. |
 | `retryFilter(RetryFilter)` | `RetryFilter.defaults()` | The retry policy. `withoutRetries()` turns retries off. |
 | `filter(JobFilter)` | none | Adds a job filter. |
 | `jsonMapper(JsonMapper)` | Jackson | Reads a job's args into its request class. |
@@ -53,7 +54,7 @@ Either way the server interrupts the handler and records no failure. Another ser
 - handlers stop when interrupted (`Thread.sleep`, blocking I/O and `InterruptedException` checks all do);
 - the servers' clocks agree to within a fifth of the lease. The PostgreSQL provider stamps leases with each node's clock.
 
-The guarantee is at-least-once. A job whose server died, or that ran while its storage was unreachable, runs again. Write handlers that can run more than once.
+The guarantee is at-least-once. A job may run again if it was interrupted: by a graceful shutdown, by a crash of its server, or because it ran while its storage was unreachable. Write handlers that can run more than once.
 
 ## Failures and retries
 
@@ -62,7 +63,7 @@ On a failed attempt, the server starts from `FailureDecision.fail()` and asks ea
 - `FailureDecision.retryAfter(delay)`: the job moves to SCHEDULED, due after the delay. The history records the reason, for example `retry after attempt 2 failed: java.io.IOException: timeout`.
 - `FailureDecision.fail()`: the job moves to FAILED, and the exception is recorded as a `JobFailure` (type, message and stack trace).
 
-`RetryFilter` retries while the failed attempt number is at most the job's `maxRetries`, so a job runs at most `maxRetries + 1` times. The delay after attempt `n` is `min(maxDelay, initialDelay × multiplier^(n-1))`. Jitter then takes a random fraction of up to `jitter` off the delay, so jobs that failed together do not all retry together. The defaults are a 10-second initial delay, a multiplier of 2, a one-hour maximum and a jitter of 0.25:
+`RetryFilter` retries while the failed attempt number is at most the job's `maxRetries`, so a job gets at most `maxRetries + 1` attempts. Attempts lost to a crashed server count toward that cap; runs interrupted by a graceful shutdown do not (see below). The delay after attempt `n` is `min(maxDelay, initialDelay × multiplier^(n-1))`. Jitter then takes a random fraction of up to `jitter` off the delay, so jobs that failed together do not all retry together. The defaults are a 10-second initial delay, a multiplier of 2, a one-hour maximum and a jitter of 0.25:
 
 ```java
 RetryFilter.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5)).withMultiplier(3).withJitter(0.5)
@@ -71,6 +72,8 @@ RetryFilter.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5)).withMultip
 ### Crashed attempts
 
 `attempt` counts claims, so an attempt whose server died is counted too. A job that crashes its server on every attempt therefore cannot loop forever. When a job is claimed again after its previous attempt lost its lease, and that previous attempt was its last allowed one (`maxRetries + 1`), the server fails the job without running it. The recorded failure has type `milau.lease-expired`.
+
+A job interrupted by a graceful shutdown is different: the server stopped it, the job did not fail. Its release takes back the attempt its claim counted, so the next claim runs the same attempt number again and later genuine failures still get every retry. Such a job may therefore run more than `maxRetries + 1` times in total, once for each shutdown that interrupted it.
 
 ## Job filters
 
@@ -93,7 +96,7 @@ The master then runs maintenance:
 
 - **Forget silent servers:** servers with no heartbeat for `serverTimeout`.
 - **Recover orphaned jobs:** PROCESSING jobs whose lease expired (`JobStorage.findExpiredLeases`). Each goes back to ENQUEUED with the reason `lease expired: attempt N on server S stopped before it finished`. A job that crashed on its last allowed attempt goes to FAILED with type `milau.lease-expired`. Claims also retake expired leases directly, so recovery mainly records what happened and stops crash loops.
-- **Retention:** delete SUCCEEDED jobs older than `succeededRetention` for good (`JobStorage.purge`). FAILED jobs are kept.
+- **Retention:** delete SUCCEEDED jobs older than `succeededRetention` and DELETED jobs older than `deletedRetention` for good (`JobStorage.purge`). FAILED jobs are kept.
 
 ## Graceful shutdown
 
@@ -101,7 +104,7 @@ The master then runs maintenance:
 
 1. stops claiming;
 2. waits up to `shutdownTimeout` for the running jobs to finish, still renewing their leases;
-3. interrupts the jobs that are still running. If a handler stops, its job goes back to ENQUEUED (`server … shut down`), so another server picks it up at once. If it ignores the interrupt for 5 more seconds, its lease is left to expire;
+3. interrupts the jobs that are still running. If a handler stops, the job is released (`JobStorage.release`): it goes back to ENQUEUED (`server … shut down`) without using up an attempt, so another server picks it up at once. If it ignores the interrupt for 5 more seconds, its lease is left to expire;
 4. gives up the master lease and removes the server from the registry.
 
 ## Modern Java

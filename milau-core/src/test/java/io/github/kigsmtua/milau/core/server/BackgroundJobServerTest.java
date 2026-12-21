@@ -352,8 +352,60 @@ class BackgroundJobServerTest {
         assertThat(job.state()).isEqualTo(JobState.ENQUEUED);
         assertThat(((StateChange.Enqueued) job.current()).reason())
                 .isEqualTo("server " + server.info().id() + " shut down");
-        assertThat(job.attempt()).isEqualTo(1);
+        assertThat(job.attempt()).as("the interrupted run does not use up an attempt").isZero();
         assertThat(storage.acquireMaster("next-server", Duration.ofSeconds(5))).as("master released").isTrue();
+    }
+
+    @Test
+    void aJobReleasedAtShutdownKeepsAllItsRetries() throws Exception {
+        var started = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        BackgroundJobServer first = start(server(storage, blocking(started, interrupted))
+                .shutdownTimeout(Duration.ofMillis(100)));
+        JobId id = client.enqueue(Work.quick("released"), JobOptions.defaults().withMaxRetries(1));
+        assertThat(started.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        first.close();
+        assertThat(storage.find(id).orElseThrow().attempt()).isZero();
+
+        var attempts = new ConcurrentLinkedQueue<Integer>();
+        start(server(storage, (Work request, JobContext context) -> {
+            attempts.add(context.attempt());
+            if (attempts.size() == 1) {
+                throw new IllegalStateException("first failure after the release");
+            }
+        }));
+
+        awaitState(List.of(id), JobState.SUCCEEDED);
+        assertThat(attempts).containsExactly(1, 2);
+        Job job = storage.find(id).orElseThrow();
+        assertThat(job.attempt()).isEqualTo(2);
+        assertThat(job.history()).extracting(StateChange::state).containsExactly(JobState.ENQUEUED,
+                JobState.PROCESSING, JobState.ENQUEUED, JobState.PROCESSING, JobState.SCHEDULED,
+                JobState.ENQUEUED, JobState.PROCESSING, JobState.SUCCEEDED);
+    }
+
+    @Test
+    void aReleasedJobWhoseLastAttemptIsLostToACrashStillFails() throws Exception {
+        var started = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        BackgroundJobServer first = start(server(storage, blocking(started, interrupted))
+                .queues("elsewhere")
+                .shutdownTimeout(Duration.ofMillis(100)));
+        JobId id = client.enqueue(Work.quick("crashes"),
+                JobOptions.defaults().withQueue("elsewhere").withMaxRetries(0));
+        assertThat(started.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        first.close();
+        // Its only attempt, after the release, is taken by a server that dies.
+        assertThat(storage.claim(new ClaimRequest("elsewhere", "dead", 1, Duration.ofMillis(10))))
+                .extracting(Job::attempt).containsExactly(1);
+        Thread.sleep(20);
+
+        start(server(storage, work()).queues("elsewhere"));
+
+        awaitState(List.of(id), JobState.FAILED);
+        assertThat(runs).doesNotContainKey("crashes");
+        assertThat(((StateChange.Failed) storage.find(id).orElseThrow().current()).failure().type())
+                .isEqualTo(BackgroundJobServer.LEASE_EXPIRED_FAILURE);
     }
 
     @Test
@@ -434,7 +486,7 @@ class BackgroundJobServerTest {
     }
 
     @Test
-    void theMasterDeletesOldSucceededJobsAndKeepsFailedOnes() {
+    void theMasterDeletesOldSucceededAndDeletedJobsAndKeepsFailedOnes() {
         var clock = new MutableClock(Instant.parse("2026-12-21T10:00:00Z"));
         var timed = new InMemoryJobStorage(clock);
         timed.create(TestJobs.enqueued("done", clock));
@@ -442,16 +494,19 @@ class BackgroundJobServerTest {
         List<Job> claimed = timed.claim(new ClaimRequest("done", "worker", 2, Duration.ofMinutes(1)));
         Job succeeded = timed.complete(claimed.get(0));
         Job failed = timed.fail(claimed.get(1), new JobFailure("E", "", ""));
+        Job deleted = timed.delete(timed.create(TestJobs.enqueued("kept", clock)), "not needed");
         clock.advance(Duration.ofHours(2));
         timed.create(TestJobs.enqueued("done", clock));
         Job recent = timed.complete(
                 timed.claim(new ClaimRequest("done", "worker", 1, Duration.ofMinutes(1))).getFirst());
+        Job recentlyDeleted = timed.delete(timed.create(TestJobs.enqueued("kept", clock)), "not needed");
 
-        start(server(timed, work()).succeededRetention(Duration.ofHours(1)));
+        start(server(timed, work()).succeededRetention(Duration.ofHours(1)).deletedRetention(Duration.ofHours(1)));
 
-        await(() -> timed.find(succeeded.id()).isEmpty());
+        await(() -> timed.find(succeeded.id()).isEmpty() && timed.find(deleted.id()).isEmpty());
         assertThat(timed.find(failed.id())).isPresent();
         assertThat(timed.find(recent.id())).isPresent();
+        assertThat(timed.find(recentlyDeleted.id())).isPresent();
     }
 
     // ---------------------------------------------------------------- helpers

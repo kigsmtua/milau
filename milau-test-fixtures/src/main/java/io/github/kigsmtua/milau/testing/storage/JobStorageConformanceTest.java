@@ -505,6 +505,36 @@ public abstract class JobStorageConformanceTest {
         assertThat(ids(storage.claim(claimRequest("worker-2", 10)))).containsExactly(failed.id());
     }
 
+    /** Releasing a PROCESSING job requeues it without counting its attempt, and fences the holder. */
+    @Test
+    public void releaseRequeuesAProcessingJobAndTakesBackItsAttempt() {
+        storage.create(TestJobs.enqueued(QUEUE, clock));
+        Job claimed = claimOne("worker-1");
+
+        Job released = storage.release(claimed, "server stopped");
+
+        assertThat(released.state()).isEqualTo(ENQUEUED);
+        assertThat(released.lease()).isNull();
+        assertThat(released.attempt()).isZero();
+        assertThat(released.current()).isEqualTo(new StateChange.Enqueued(START, "server stopped"));
+        assertThat(storage.find(claimed.id())).contains(released);
+        assertThatThrownBy(() -> storage.complete(claimed))
+                .isInstanceOf(JobVersionConflictException.class);
+        Job reclaimed = claimOne("worker-2");
+        assertThat(reclaimed.attempt()).isEqualTo(1);
+        assertThat(reclaimed.current()).isEqualTo(new StateChange.Processing(START, "worker-2", 1));
+    }
+
+    /** Only a PROCESSING job can be released. */
+    @Test
+    public void releaseRefusesAJobThatIsNotProcessing() {
+        Job job = storage.create(TestJobs.enqueued(QUEUE, clock));
+
+        assertThatThrownBy(() -> storage.release(job, "server stopped"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(storage.find(job.id())).contains(job);
+    }
+
     /** A deleted job stays stored but is never claimed. */
     @Test
     public void deleteKeepsTheJobButNeverClaimsIt() {
