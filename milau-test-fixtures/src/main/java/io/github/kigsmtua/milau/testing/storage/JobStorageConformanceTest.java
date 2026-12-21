@@ -57,7 +57,7 @@ import org.junit.jupiter.api.Test;
  * <pre>{@code
  * class PostgresJobStorageConformanceTest extends JobStorageConformanceTest {
  *     protected JobStorage createStorage(Clock clock) {
- *         return new PostgresJobStorage(freshDataSource(), clock);
+ *         return PostgresJobStorage.builder(dataSource).schema(freshSchema()).clock(clock).build();
  *     }
  * }
  * }</pre>

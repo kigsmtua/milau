@@ -48,6 +48,11 @@ class MyJobStorageConformanceTest extends JobStorageConformanceTest {
 
 The suite covers creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, and concurrency. Its concurrency tests run claimers on virtual threads and prove that no job is claimed twice while its lease is valid, that every expired lease is retaken exactly once, and that racing writers of one version have exactly one winner.
 
+## Providers
+
+- `InMemoryJobStorage` in `milau-core`, described below.
+- `PostgresJobStorage` in `milau-storage-postgres`, for PostgreSQL 16 or later: see [PostgreSQL storage](storage-postgres.md).
+
 ## The in-memory provider
 
 `InMemoryJobStorage` in `milau-core` passes the full suite and is meant for tests and local development. It takes no locks: each job is one entry in a `ConcurrentHashMap`, and every write is an atomic compare-and-set on that entry, guarded by the version. A claim scans for claimable jobs and takes each one with a compare-and-set, skipping any that another claimer took first. That is the in-memory equivalent of `SELECT … FOR UPDATE SKIP LOCKED`, and it never blocks a virtual thread's carrier. Because a claim scans every job, it is not meant for production volumes.
