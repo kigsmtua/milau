@@ -142,6 +142,11 @@ class JobLambdasTest {
             Object checked = java.util.Objects.requireNonNull(maybe);
             greeter.greet(title);
         }, "a job lambda calls exactly one method");
+        // The same bytecode as a constant-field read: requireNonNull(maybe); pop; constant; the call.
+        assertRejected(() -> {
+            java.util.Objects.requireNonNull(maybe);
+            StaticJobs.run("purge", 30);
+        }, "a job lambda calls exactly one method");
     }
 
     @Test

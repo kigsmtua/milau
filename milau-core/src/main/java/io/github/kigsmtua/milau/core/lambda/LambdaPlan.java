@@ -4,15 +4,18 @@ import io.github.kigsmtua.milau.core.client.IocJobLambda;
 import io.github.kigsmtua.milau.core.client.JobLambda;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeModel;
+import java.lang.classfile.FieldModel;
 import java.lang.classfile.Instruction;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.PseudoInstruction;
 import java.lang.classfile.TypeKind;
+import java.lang.classfile.attribute.ConstantValueAttribute;
 import java.lang.classfile.instruction.ArrayLoadInstruction;
 import java.lang.classfile.instruction.ArrayStoreInstruction;
 import java.lang.classfile.instruction.BranchInstruction;
@@ -183,6 +186,8 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
         private final Class<?> capturing;
         private final ClassLoader loader;
         private final List<Expr> inputs = new ArrayList<>();
+        /** The declared type of each input a lambda body reads, by index. */
+        private final Map<Integer, Class<?>> inputTypes = new HashMap<>();
         private int line = -1;
 
         Planner(SerializedLambda lambda, Class<?> capturing, ClassLoader loader) {
@@ -247,10 +252,12 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
             int slot = 0;
             int input = 0;
             if (!model.flags().has(AccessFlag.STATIC)) {
+                inputTypes.put(input, implClass);
                 locals.put(slot++, new Value(inputs.get(input++), TypeKind.REFERENCE));
             }
             for (ClassDesc parameter : implType.parameterList()) {
                 TypeKind kind = TypeKind.from(parameter);
+                inputTypes.put(input, load(parameter));
                 locals.put(slot, new Value(inputs.get(input++), kind));
                 slot += kind.slotSize();
             }
@@ -274,22 +281,77 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
         }
 
         private MethodModel methodModel(Class<?> implClass, String name, MethodTypeDesc type) {
-            String resource = "/" + internalName(implClass) + ".class";
-            byte[] bytes;
-            try (InputStream in = implClass.getResourceAsStream(resource)) {
-                if (in == null) {
-                    throw reject("cannot read the bytecode of " + implClass.getName());
-                }
-                bytes = in.readAllBytes();
-            } catch (IOException e) {
-                throw new UnsupportedJobLambdaException("cannot read the bytecode of " + implClass.getName(), e);
-            }
-            ClassModel model = ClassFile.of().parse(bytes);
+            ClassModel model = classModel(implClass);
             String descriptor = type.descriptorString();
             return model.methods().stream()
                     .filter(m -> m.methodName().equalsString(name) && m.methodType().equalsString(descriptor))
                     .findFirst()
                     .orElseThrow(() -> reject("cannot find its method " + name + " in the bytecode"));
+        }
+
+        private ClassModel classModel(Class<?> type) {
+            String resource = "/" + internalName(type) + ".class";
+            byte[] bytes;
+            try (InputStream in = type.getResourceAsStream(resource)) {
+                if (in == null) {
+                    throw reject("cannot read the bytecode of " + type.getName());
+                }
+                bytes = in.readAllBytes();
+            } catch (IOException e) {
+                throw new UnsupportedJobLambdaException("cannot read the bytecode of " + type.getName(), e);
+            }
+            return ClassFile.of().parse(bytes);
+        }
+
+        /** The declared type of a value, when it is known. */
+        private Class<?> staticType(Expr expr) {
+            return switch (expr) {
+                case Expr.Input input -> inputTypes.get(input.index());
+                case Expr.GetField read -> read.field().getType();
+                case Expr.GetStatic read -> read.field().getType();
+                case Expr.Cast cast -> cast.type();
+                default -> null;
+            };
+        }
+
+        /**
+         * Whether {@code type}, or a type it inherits from, declares a final field whose constant is
+         * {@code value} and which the lambda's class may read: what javac's read of a constant field
+         * qualified by a {@code type} object compiles to.
+         */
+        private boolean declaresConstant(Class<?> type, ConstantDesc value) {
+            if (type == null || type.isPrimitive() || type.isArray()) {
+                return false;
+            }
+            for (FieldModel field : classModel(type).fields()) {
+                if (field.flags().has(AccessFlag.FINAL) && accessible(type, field)
+                        && field.findAttribute(Attributes.constantValue())
+                                .map(ConstantValueAttribute::constant)
+                                .map(constant -> constant.constantValue().equals(value))
+                                .orElse(false)) {
+                    return true;
+                }
+            }
+            if (type.getSuperclass() != null && declaresConstant(type.getSuperclass(), value)) {
+                return true;
+            }
+            for (Class<?> parent : type.getInterfaces()) {
+                if (declaresConstant(parent, value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean accessible(Class<?> declaring, FieldModel field) {
+            if (field.flags().has(AccessFlag.PUBLIC)) {
+                return true;
+            }
+            if (field.flags().has(AccessFlag.PRIVATE)) {
+                return declaring.getNestHost() == capturing.getNestHost();
+            }
+            return declaring.getPackageName().equals(capturing.getPackageName())
+                    || field.flags().has(AccessFlag.PROTECTED) && declaring.isAssignableFrom(capturing);
         }
 
         private LambdaPlan finish(Call call) {
@@ -368,6 +430,8 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
              * with {@code pop} and then the constant; anything else is the lambda's own call.
              */
             private int afterNullCheck = -1;
+            /** The declared type of the object {@code requireNonNull} checked. */
+            private Class<?> nullCheckedType;
             private Call call;
 
             BodyReader(Map<Integer, Value> locals) {
@@ -382,7 +446,9 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
                             && !(instruction instanceof StoreInstruction)) {
                         afterNullCheck = -1; // its result is used: usable() rejects that
                     } else if (afterNullCheck == 1 ? instruction.opcode() != Opcode.POP
-                            : !(instruction instanceof ConstantInstruction)) {
+                            : !(instruction instanceof ConstantInstruction constant)
+                                    || constant.opcode() == Opcode.ACONST_NULL
+                                    || !declaresConstant(nullCheckedType, constant.constantValue())) {
                         throw reject("it calls Objects.requireNonNull() and another method;"
                                 + " a job lambda calls exactly one method");
                     } else if (afterNullCheck == 2) {
@@ -562,6 +628,7 @@ record LambdaPlan(Class<?> owner, Method method, List<Expr> argumentExprs) {
                                 + " only the method call may use the service");
                     }
                     stack.push(nullChecked);
+                    nullCheckedType = staticType(target.expr());
                     afterNullCheck = 0;
                     return;
                 }
