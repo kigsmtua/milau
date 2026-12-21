@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -53,6 +54,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.annotation.Fallback;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.support.DefaultLifecycleProcessor;
 
@@ -192,14 +194,18 @@ class MilauAutoConfigurationTest {
 
     @Test
     void refusesARecurringMethodOfAClassDeclaredAsSeveralBeansWithNoPrimary() {
-        runner.withUserConfiguration(TwoReportsConfig.class).run(context -> assertThat(context)
-                .getFailure()
-                .rootCause()
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("@Recurring on " + Reports.class.getName() + "#rebuild cannot be run")
-                .hasMessageContaining("dailyReports")
-                .hasMessageContaining("weeklyReports")
-                .hasMessageContaining("Mark one @Primary"));
+        runner.withUserConfiguration(TwoReportsConfig.class).run(context -> {
+            Throwable failure = context.getStartupFailure();
+            while (failure != null && !(failure instanceof IllegalStateException)) {
+                failure = failure.getCause();
+            }
+            assertThat(failure)
+                    .hasMessageContaining("@Recurring on " + Reports.class.getName() + "#rebuild cannot be run")
+                    .hasMessageContaining("dailyReports")
+                    .hasMessageContaining("weeklyReports")
+                    .hasMessageContaining("Mark one @Primary")
+                    .hasCauseInstanceOf(NoUniqueBeanDefinitionException.class);
+        });
     }
 
     @Test
@@ -211,6 +217,16 @@ class MilauAutoConfigurationTest {
             recurring.trigger("test.reports.rebuild");
             Reports primary = context.getBean("dailyReports", Reports.class);
             await(() -> primary.rebuilds.get() == 1);
+            assertThat(context.getBean("weeklyReports", Reports.class).rebuilds.get()).isZero();
+        });
+    }
+
+    @Test
+    void runsARecurringMethodOfAClassDeclaredAsSeveralBeansOnTheOneThatIsNotAFallback() {
+        runner.withUserConfiguration(TwoReportsWithFallbackConfig.class).run(context -> {
+            RecurringJobClient recurring = context.getBean(RecurringJobClient.class);
+            recurring.trigger("test.reports.rebuild");
+            await(() -> context.getBean("dailyReports", Reports.class).rebuilds.get() == 1);
             assertThat(context.getBean("weeklyReports", Reports.class).rebuilds.get()).isZero();
         });
     }
@@ -441,6 +457,20 @@ class MilauAutoConfigurationTest {
         }
 
         @Bean
+        Reports weeklyReports() {
+            return new Reports();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoReportsWithFallbackConfig {
+        @Bean
+        Reports dailyReports() {
+            return new Reports();
+        }
+
+        @Bean
+        @Fallback
         Reports weeklyReports() {
             return new Reports();
         }

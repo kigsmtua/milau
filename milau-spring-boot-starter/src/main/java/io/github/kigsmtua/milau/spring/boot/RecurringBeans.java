@@ -9,11 +9,12 @@ import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.FactoryBean;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
+import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.util.ClassUtils;
@@ -102,20 +103,17 @@ final class RecurringBeans {
         }
     }
 
-    /** A run resolves the bean by its class, which fails unless one bean, or a single primary one, has it. */
+    /** A run resolves the bean by its class as {@link SpringJobActivator} does, which must not be ambiguous. */
     private static void requireOneBean(ConfigurableListableBeanFactory beanFactory, Class<?> owner, Method method) {
-        String[] names = beanFactory.getBeanNamesForType(owner, true, false);
-        if (names.length <= 1) {
-            return;
-        }
-        long primaries = Arrays.stream(names)
-                .filter(n -> beanFactory.containsBeanDefinition(n) && beanFactory.getBeanDefinition(n).isPrimary())
-                .count();
-        if (primaries != 1) {
+        try {
+            beanFactory.getBean(owner);
+        } catch (NoUniqueBeanDefinitionException e) {
             throw new IllegalStateException("@Recurring on " + owner.getName() + "#" + method.getName()
-                    + " cannot be run: its runs resolve the bean by its class, and beans " + Arrays.toString(names)
-                    + " all have it with no single primary one. Mark one @Primary, or declare the recurring job "
-                    + "with RecurringJobClient or a JobHandler instead.");
+                    + " cannot be run: its runs resolve the bean by its class, and beans " + e.getBeanNamesFound()
+                    + " all have it with none to prefer. Mark one @Primary or the others @Fallback, or declare the "
+                    + "recurring job with RecurringJobClient or a JobHandler instead.", e);
+        } catch (NoSuchBeanDefinitionException e) {
+            return;
         }
     }
 }
