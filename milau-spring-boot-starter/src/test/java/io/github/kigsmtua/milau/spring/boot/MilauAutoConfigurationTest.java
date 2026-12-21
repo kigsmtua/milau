@@ -2,6 +2,7 @@ package io.github.kigsmtua.milau.spring.boot;
 
 import static io.github.kigsmtua.milau.spring.boot.TestServices.await;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import io.github.kigsmtua.milau.core.client.JobClient;
 import io.github.kigsmtua.milau.core.client.JobHandler;
@@ -45,18 +46,23 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.aop.support.AopUtils;
-import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.SpringBootExceptionReporter;
+import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.context.annotation.Fallback;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.support.DefaultLifecycleProcessor;
+import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.core.io.support.SpringFactoriesLoader;
 
 class MilauAutoConfigurationTest {
 
@@ -203,9 +209,26 @@ class MilauAutoConfigurationTest {
                     .hasMessageContaining("@Recurring on " + Reports.class.getName() + "#rebuild cannot be run")
                     .hasMessageContaining("dailyReports")
                     .hasMessageContaining("weeklyReports")
-                    .hasMessageContaining("Mark one @Primary")
-                    .hasCauseInstanceOf(NoUniqueBeanDefinitionException.class);
+                    .hasMessageContaining("Mark one @Primary");
         });
+    }
+
+    @Test
+    void aStartingApplicationReportsTheAmbiguousRecurringBeanWithMilausMessage() {
+        SpringApplication application = new SpringApplication(TwoReportsConfig.class, MilauAutoConfiguration.class);
+        application.setWebApplicationType(WebApplicationType.NONE);
+
+        Throwable failure = catchThrowable(application::run);
+
+        assertThat(failure).hasStackTraceContaining(
+                "@Recurring on " + Reports.class.getName() + "#rebuild cannot be run");
+        // Spring Boot's failure analyzers would print their own report instead of the failure: none may claim it.
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            List<SpringBootExceptionReporter> reporters = SpringFactoriesLoader.forDefaultResourceLocation()
+                    .load(SpringBootExceptionReporter.class,
+                            SpringFactoriesLoader.ArgumentResolver.of(ConfigurableApplicationContext.class, context));
+            assertThat(reporters).isNotEmpty().noneMatch(reporter -> reporter.reportException(failure));
+        }
     }
 
     @Test

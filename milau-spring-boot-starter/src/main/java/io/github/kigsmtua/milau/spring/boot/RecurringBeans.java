@@ -108,10 +108,11 @@ final class RecurringBeans {
         try {
             beanFactory.getBean(owner);
         } catch (NoUniqueBeanDefinitionException e) {
+            // Not chained as the cause: Spring Boot's failure analyzer would report that instead of this message.
             throw new IllegalStateException("@Recurring on " + owner.getName() + "#" + method.getName()
                     + " cannot be run: its runs resolve the bean by its class, and beans " + e.getBeanNamesFound()
                     + " all have it with none to prefer. Mark one @Primary or the others @Fallback, or declare the "
-                    + "recurring job with RecurringJobClient or a JobHandler instead.", e);
+                    + "recurring job with RecurringJobClient or a JobHandler instead.");
         } catch (NoSuchBeanDefinitionException e) {
             return;
         }
