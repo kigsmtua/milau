@@ -62,6 +62,11 @@ public final class FaultyJobStorage implements JobStorage {
     }
 
     @Override
+    public List<Job> createAll(List<Job> jobs) {
+        return call(() -> delegate.createAll(jobs));
+    }
+
+    @Override
     public List<Job> claim(ClaimRequest request) {
         return call(() -> delegate.claim(request));
     }

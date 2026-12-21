@@ -55,10 +55,19 @@ Version 2 adds what [background job servers](background-job-server.md) need:
 | `milau_jobs_lease_idx` | `milau_jobs (lease_expires_at, id)` for jobs with a lease: finds orphaned jobs. |
 | `milau_jobs_retention_idx` | `milau_jobs (state, updated_at)` for `SUCCEEDED`, `FAILED` and `DELETED` jobs: finds jobs to purge. A purge deletes them in batches, skipping rows another transaction has locked. |
 
+Version 3 adds [recurring jobs](scheduling.md):
+
+| Object | Holds |
+|---|---|
+| `milau_recurring_jobs` | One row per recurring job: its `id`, the schedule's text and `zone` (null for an interval), the run template (`type`, `queue`, `name`, `args`, `labels`, `metadata`, `max_retries`), `missed_run_policy`, `next_run_at`, `created_at`, `updated_at` and `version`. Indexed on `(next_run_at, id)` to find due ones. |
+| `milau_recurring_runs` | One row per run: `recurring_job_id`, `slot` and `job_id`. Its primary key `(recurring_job_id, slot)` is what keeps a slot to one run. Rows go when their recurring job or their job is deleted. |
+
 ## How claims and writes work
 
 - **Claim.** In one transaction, select the queue's jobs with `ready_at <= now`, ordered by `ready_at, id`, with `FOR UPDATE SKIP LOCKED`; move each with `Job.claim`; update them; commit. Rows that another claim has locked are skipped, not waited for, so concurrent claimers on any number of nodes never take the same job and never block each other. The row locks last only for the claim's transaction. Afterwards the lease keeps the job from other claimers, because its `ready_at` is the lease expiry.
 - **Every other write** reads the job, applies the move to it, and updates the row `where id = ? and version = ?`. A writer that raced it changes the version, so the update matches no row and the write fails with `JobVersionConflictException` instead of overwriting.
+- **Bulk create.** `createAll` inserts multi-row `INSERT … ON CONFLICT (id) DO NOTHING RETURNING id` statements of up to 500 jobs, in one transaction. A missing id in the result means it was taken: the transaction rolls back and nothing is stored.
+- **Recurring runs.** In one transaction, lock the recurring job's row, check its version, insert each slot into `milau_recurring_runs` with `ON CONFLICT DO NOTHING` (a conflict means the slot has its run: roll back), insert the runs' jobs, and move `next_run_at`.
 - **Virtual threads.** The provider holds no Java lock across a JDBC call, so blocking on the database never pins a virtual thread's carrier. The concurrency tests claim from hundreds of virtual threads over several connection pools.
 
 ## Creating jobs in your own transaction
@@ -75,6 +84,6 @@ try (Connection connection = dataSource.getConnection()) {
 ```
 
 - The view never commits, rolls back or closes your connection.
-- Creating a job whose id is taken throws `JobAlreadyExistsException` without aborting your transaction.
+- Creating a job whose id is taken throws `JobAlreadyExistsException` without aborting your transaction. `createAll` runs under a savepoint, so a batch that fails leaves your transaction as it was before the batch.
 - A claim inside your transaction keeps its jobs locked until you commit or roll back. On a connection in auto-commit mode, each operation commits on its own, and a claim runs in a short transaction of its own.
 - Use the view from one thread at a time, as you would the connection.

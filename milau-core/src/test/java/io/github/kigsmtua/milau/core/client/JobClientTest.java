@@ -9,10 +9,12 @@ import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
+import io.github.kigsmtua.milau.core.storage.PageRequest;
 import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
 import io.github.kigsmtua.milau.testing.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -24,7 +26,11 @@ class JobClientTest {
 
     record Untyped(int x) implements JobRequest {}
 
-    private static final Instant NOW = Instant.parse("2026-12-21T10:15:30Z");
+    /**
+     * A whole second a minute ahead of every id this JVM has made, so that ids made at {@code NOW}
+     * carry {@code NOW}: ids are strictly increasing per JVM.
+     */
+    private static final Instant NOW = JobId.newId().timestamp().plusSeconds(60).truncatedTo(ChronoUnit.SECONDS);
 
     private final MutableClock clock = new MutableClock(NOW);
     private final InMemoryJobStorage storage = new InMemoryJobStorage(clock);
@@ -95,7 +101,7 @@ class JobClientTest {
         assertThatThrownBy(() -> client.enqueue(new Untyped(1)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("@JobType");
-        assertThat(storage.findByState(JobState.ENQUEUED, io.github.kigsmtua.milau.core.storage.PageRequest.first(10))
+        assertThat(storage.findByState(JobState.ENQUEUED, PageRequest.first(10))
                 .total()).isZero();
     }
 
@@ -125,5 +131,33 @@ class JobClientTest {
         assertThatThrownBy(() -> defaults.withQueue("bad queue")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> defaults.withMaxRetries(-1)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> defaults.withName(" ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void enqueueAllStoresEveryJobInOneCallInOrder() {
+        List<SendWelcomeEmail> requests = List.of(
+                new SendWelcomeEmail(1, "en"), new SendWelcomeEmail(2, "fr"), new SendWelcomeEmail(3, "sw"));
+
+        List<JobId> ids = client.enqueueAll(requests, JobOptions.defaults().withQueue("emails").withLabels("bulk"));
+
+        assertThat(ids).hasSize(3).doesNotHaveDuplicates();
+        for (int i = 0; i < ids.size(); i++) {
+            Job job = storage.find(ids.get(i)).orElseThrow();
+            assertThat(job.state()).isEqualTo(JobState.ENQUEUED);
+            assertThat(job.queue()).isEqualTo("emails");
+            assertThat(job.labels()).containsExactly("bulk");
+            assertThat(job.args()).contains("\"userId\":" + (i + 1));
+        }
+        assertThat(client.enqueueAll(List.of())).isEmpty();
+    }
+
+    @Test
+    void enqueueAllStoresNothingWhenARequestIsInvalid() {
+        List<JobRequest> requests = List.of(new SendWelcomeEmail(1, "en"), new Untyped(2));
+
+        assertThatThrownBy(() -> client.enqueueAll(requests)).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(storage.findByState(JobState.ENQUEUED, PageRequest.first(10))
+                .items()).isEmpty();
     }
 }

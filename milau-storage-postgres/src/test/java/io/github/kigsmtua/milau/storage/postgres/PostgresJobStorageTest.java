@@ -12,6 +12,10 @@ import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
+import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
+import io.github.kigsmtua.milau.core.recurring.RecurringJob;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobAlreadyExistsException;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
@@ -24,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,9 +90,11 @@ class PostgresJobStorageTest {
 
             assertThat(appliedMigrations(schema)).containsExactly(
                     Map.entry(1, SchemaMigrations.MIGRATIONS.get(0).checksum()),
-                    Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()));
+                    Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()),
+                    Map.entry(3, SchemaMigrations.MIGRATIONS.get(2).checksum()));
             assertThat(tables(schema)).containsExactlyInAnyOrder(
-                    "milau_jobs", "milau_servers", "milau_master", "milau_schema_migrations");
+                    "milau_jobs", "milau_servers", "milau_master", "milau_recurring_jobs", "milau_recurring_runs",
+                    "milau_schema_migrations");
         }
 
         @Test
@@ -316,6 +323,45 @@ class PostgresJobStorageTest {
     }
 
     @Nested
+    class RecurringJobs {
+
+        @Test
+        void aDueRecurringJobThatCannotBeReadDoesNotHideTheOthers() throws SQLException {
+            String schema = newSchema();
+            PostgresJobStorage storage = storage(schema);
+            for (String id : List.of("a-first", "b-unknown-zone", "c-bad-schedule", "d-last")) {
+                storage.saveRecurringJob(new RecurringJobDefinition(id, Schedule.cron("0 * * * *", ZoneId.of("UTC")),
+                        "test.recurring", QUEUE, id, "{}", List.of(), Map.of(), 0, MissedRunPolicy.RUN_ONCE));
+            }
+            execute("update " + schema + ".milau_recurring_jobs set zone = 'Mars/Olympus_Mons' where id = 'b-unknown-zone'");
+            execute("update " + schema + ".milau_recurring_jobs set schedule = 'not a schedule' where id = 'c-bad-schedule'");
+
+            List<RecurringJob> due = storage.findDueRecurringJobs(START.plus(Duration.ofHours(1)), 10);
+
+            assertThat(due).extracting(RecurringJob::id).containsExactly("a-first", "d-last");
+        }
+
+        @Test
+        void unreadableRowsThatFillTheLimitDoNotHideTheDueJobsBehindThem() throws SQLException {
+            String schema = newSchema();
+            PostgresJobStorage storage = storage(schema);
+            for (String id : List.of("a-bad", "b-bad", "c-bad", "d-good", "e-good", "f-good")) {
+                storage.saveRecurringJob(new RecurringJobDefinition(id, Schedule.cron("0 * * * *", ZoneId.of("UTC")),
+                        "test.recurring", QUEUE, id, "{}", List.of(), Map.of(), 0, MissedRunPolicy.RUN_ONCE));
+            }
+            execute("update " + schema + ".milau_recurring_jobs set zone = 'Mars/Olympus_Mons' where id like '%-bad'");
+            Instant dueBy = START.plus(Duration.ofHours(1));
+
+            assertThat(storage.findDueRecurringJobs(dueBy, 2)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good");
+            assertThat(storage.findDueRecurringJobs(dueBy, 3)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good", "f-good");
+            assertThat(storage.findDueRecurringJobs(dueBy, 10)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good", "f-good");
+        }
+    }
+
+    @Nested
     class Transactional {
 
         private PostgresJobStorage storage;
@@ -372,6 +418,42 @@ class PostgresJobStorageTest {
             }
 
             assertThat(storage.find(other.id())).isPresent();
+        }
+
+        @Test
+        void aBatchWithATakenIdLeavesTheCallersTransactionAsItWas() throws SQLException {
+            Job existing = storage.create(TestJobs.enqueued(QUEUE, clock));
+            Job before = TestJobs.enqueued(QUEUE, clock);
+            Job fresh = TestJobs.enqueued(QUEUE, clock);
+            Job after = TestJobs.enqueued(QUEUE, clock);
+            try (Connection connection = dataSource.getConnection()) {
+                connection.setAutoCommit(false);
+                JobStorage view = storage.transactional(connection);
+                view.create(before);
+
+                assertThatThrownBy(() -> view.createAll(List.of(fresh, existing.withVersion(0))))
+                        .isInstanceOf(JobAlreadyExistsException.class);
+                view.createAll(List.of(after));
+                connection.commit();
+            }
+
+            assertThat(storage.find(before.id())).as("written before the batch").isPresent();
+            assertThat(storage.find(fresh.id())).as("rolled back with the batch").isEmpty();
+            assertThat(storage.find(after.id())).as("written after the batch").isPresent();
+        }
+
+        @Test
+        void aBatchCreatedInTheCallersTransactionCommitsWithIt() throws SQLException {
+            List<Job> jobs = List.of(TestJobs.enqueued(QUEUE, clock), TestJobs.enqueued(QUEUE, clock));
+            try (Connection connection = dataSource.getConnection()) {
+                connection.setAutoCommit(false);
+                storage.transactional(connection).createAll(jobs);
+                assertThat(storage.find(jobs.getFirst().id())).as("not visible before commit").isEmpty();
+                connection.rollback();
+            }
+
+            assertThat(storage.find(jobs.getFirst().id())).isEmpty();
+            assertThat(storage.find(jobs.getLast().id())).isEmpty();
         }
 
         @Test

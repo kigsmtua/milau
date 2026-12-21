@@ -2,6 +2,7 @@ package io.github.kigsmtua.milau.storage.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -53,6 +54,31 @@ final class Sql {
      */
     static <T> T inTransaction(Connection connection, Work<T> work) throws SQLException {
         return connection.getAutoCommit() ? ownTransaction(connection, work) : work.run();
+    }
+
+    /**
+     * Runs {@code work} so that it takes effect entirely or not at all: in a transaction of its own
+     * on a connection in auto-commit mode, otherwise inside the caller's open transaction under a
+     * savepoint, which is rolled back if {@code work} throws. The caller's transaction then goes on
+     * as if {@code work} had never run.
+     */
+    static <T> T atomically(Connection connection, Work<T> work) throws SQLException {
+        if (connection.getAutoCommit()) {
+            return ownTransaction(connection, work);
+        }
+        Savepoint savepoint = connection.setSavepoint();
+        try {
+            T result = work.run();
+            connection.releaseSavepoint(savepoint);
+            return result;
+        } catch (SQLException | RuntimeException | Error e) {
+            try {
+                connection.rollback(savepoint);
+            } catch (SQLException rollback) {
+                e.addSuppressed(rollback);
+            }
+            throw e;
+        }
     }
 
     /**

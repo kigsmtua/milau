@@ -7,6 +7,7 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 | Operation | What it does |
 |---|---|
 | `create(job)` | Stores a new `SCHEDULED` or `ENQUEUED` job at version 1. A taken id fails with `JobAlreadyExistsException`. |
+| `createAll(jobs)` | Stores many new jobs at once: all of them, or none. A taken id fails with `JobAlreadyExistsException` and stores nothing. Backs `JobClient.enqueueAll`. |
 | `claim(request)` | Atomically claims up to `limit` claimable jobs from one queue for one owner: `ENQUEUED` jobs, due `SCHEDULED` jobs, and `PROCESSING` jobs whose lease expired. Each becomes `PROCESSING` under a new lease with one more attempt. Jobs are taken earliest-ready first, ties broken by id. |
 | `renewLease(job, duration)` | Extends a `PROCESSING` job's lease to now + `duration`: the worker's heartbeat. |
 | `complete(job)` | `PROCESSING` → `SUCCEEDED`, and releases the lease. |
@@ -42,6 +43,20 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 
 A lease that has expired can still be renewed, completed or failed while no other claim has taken the job. The version check proves nobody did, so the work is not thrown away.
 
+## Recurring jobs
+
+A provider that can keep [recurring jobs](scheduling.md) also implements `RecurringJobStorage`, which extends `JobStorage`. Both providers do. A background job server whose handlers declare `@Recurring` jobs needs one.
+
+| Operation | What it does |
+|---|---|
+| `saveRecurringJob(definition)` | Creates or updates the recurring job with the definition's id, and returns it. A new one is due at its schedule's first slot after now. Saving an equal definition changes nothing; a changed schedule moves the next run to the new schedule's first slot after now; any other change keeps it. Each change raises the version. |
+| `findRecurringJob(id)`, `findRecurringJobs(page)` | Read one recurring job, or a page of them ordered by id. |
+| `findDueRecurringJobs(dueBy, limit)` | Reads the recurring jobs whose next run is at or before `dueBy`, earliest first. |
+| `scheduleRecurringRuns(recurringJob, runs, nextRunAt)` | In one atomic step, stores the runs, each a new job for one slot, skipping any slot that already has a run, and moves the next run to `nextRunAt`. Returns the recurring job at its next version and the runs it created. Fails, storing nothing, with `RecurringJobVersionConflictException` if the recurring job changed since it was read, and with `RecurringJobNotFoundException` if it was deleted. |
+| `deleteRecurringJob(id)` | Deletes a recurring job. Its runs are kept. |
+
+The rule that makes runs exactly once: **a recurring job id and slot have at most one run**, even when the recurring job is saved again in between. Two masters that race, or one that retries after a crash, cannot make a second run for a slot. The record of a slot's run goes when the run is purged; by then the recurring job's next run is long past that slot.
+
 ## Writing a provider
 
 Extend the suite and give it a fresh, empty storage on the clock it passes in:
@@ -61,7 +76,9 @@ class MyJobStorageConformanceTest extends JobStorageConformanceTest {
 }
 ```
 
-The suite covers creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, expired leases, purging, the server registry, the master lease, and concurrency. Its concurrency tests run claimers on virtual threads and prove four things: no job is claimed twice while its lease is valid, every expired lease is retaken exactly once, racing writers of one version have exactly one winner, and servers that ask at once elect exactly one master.
+A provider that implements `RecurringJobStorage` extends `RecurringJobStorageConformanceTest` instead, which adds the recurring job tests to the same suite, including racing schedulers that must make exactly one run per slot.
+
+The suite covers creation, bulk creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, expired leases, purging, the server registry, the master lease, and concurrency. Its concurrency tests run claimers on virtual threads and prove four things: no job is claimed twice while its lease is valid, every expired lease is retaken exactly once, racing writers of one version have exactly one winner, and servers that ask at once elect exactly one master.
 
 ## Providers
 

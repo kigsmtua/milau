@@ -52,6 +52,9 @@ public final class JobConstraints {
     /** The longest allowed lease owner. */
     public static final int MAX_OWNER_LENGTH = 128;
 
+    /** The longest allowed recurring job id. */
+    public static final int MAX_RECURRING_JOB_ID_LENGTH = 128;
+
     /**
      * Job types and queue names: an ASCII letter or digit, then letters, digits, {@code .},
      * {@code _}, {@code :} or {@code -}.
@@ -170,6 +173,19 @@ public final class JobConstraints {
      */
     public static String requireOwner(String owner) {
         return requireText(owner, "owner", MAX_OWNER_LENGTH);
+    }
+
+    /**
+     * Checks a recurring job id: the stable name a recurring job is created, updated, triggered and
+     * deleted by.
+     *
+     * @param id the id, such as {@code reports.daily}
+     * @return {@code id}
+     * @throws IllegalArgumentException if it is not a valid identifier of at most
+     *     {@value #MAX_RECURRING_JOB_ID_LENGTH} characters
+     */
+    public static String requireRecurringJobId(String id) {
+        return requireIdentifier(id, "recurring job id", MAX_RECURRING_JOB_ID_LENGTH);
     }
 
     private static String requireIdentifier(String value, String what, int maxLength) {

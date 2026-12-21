@@ -4,6 +4,8 @@ import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
+import io.github.kigsmtua.milau.core.recurring.RecurringJob;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobAlreadyExistsException;
 import io.github.kigsmtua.milau.core.storage.JobNotFoundException;
@@ -11,6 +13,11 @@ import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobVersionConflictException;
 import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.RecurringJobNotFoundException;
+import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
+import io.github.kigsmtua.milau.core.storage.RecurringJobVersionConflictException;
+import io.github.kigsmtua.milau.core.storage.RecurringRun;
+import io.github.kigsmtua.milau.core.storage.ScheduledRuns;
 import io.github.kigsmtua.milau.core.storage.ServerInfo;
 import io.github.kigsmtua.milau.core.storage.ServerStatus;
 import java.time.Clock;
@@ -18,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -27,8 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
 /**
- * A {@link JobStorage} that keeps jobs in memory, for tests and local development. Jobs do not
- * survive the JVM.
+ * A {@link JobStorage} and {@link RecurringJobStorage} that keeps jobs and recurring jobs in memory,
+ * for tests and local development. Nothing survives the JVM.
  *
  * <p>It takes no locks, so it never blocks a virtual thread's carrier. Each job is one entry in a
  * {@link ConcurrentHashMap} holding an immutable {@link Job}; every write is an atomic
@@ -36,8 +44,14 @@ import java.util.function.UnaryOperator;
  * takes each with a compare-and-set, skipping any job another claimer took first, which is the
  * in-memory equivalent of {@code SELECT ... FOR UPDATE SKIP LOCKED}. A claim scans every job, so it
  * suits the job counts of tests and development, not production.
+ *
+ * <p>Recurring jobs are entries of another map, written with the same compare-and-set. The runs of
+ * a recurring job are indexed by recurring job id and slot, which keeps one run per slot.
+ * {@link #createAll} checks every id before it stores any job, so a batch with a taken id stores
+ * nothing; a batch racing a concurrent {@link #create} of one of its ids can be seen half stored
+ * until it is taken back.
  */
-public final class InMemoryJobStorage implements JobStorage {
+public final class InMemoryJobStorage implements RecurringJobStorage {
 
     private static final Comparator<Job> READY_ORDER = Comparator
             .comparing((Job job) -> job.readyAt().orElseThrow())
@@ -54,10 +68,17 @@ public final class InMemoryJobStorage implements JobStorage {
     private final ConcurrentHashMap<JobId, Job> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ServerStatus> servers = new ConcurrentHashMap<>();
     private final AtomicReference<MasterLease> master = new AtomicReference<>();
+    private final ConcurrentHashMap<String, RecurringJob> recurringJobs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<RunKey, JobId> runs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<JobId, RunKey> runsByJob = new ConcurrentHashMap<>();
     private final Clock clock;
 
     /** The master lease: who holds it and until when. */
     private record MasterLease(String owner, Instant expiresAt) {
+    }
+
+    /** The slot of a recurring job that a run was made for. */
+    private record RunKey(String recurringJobId, Instant slot) {
     }
 
     /** Creates an empty storage on the system clock. */
@@ -76,17 +97,50 @@ public final class InMemoryJobStorage implements JobStorage {
 
     @Override
     public Job create(Job job) {
+        requireNew(job);
+        Job stored = job.withVersion(1);
+        if (jobs.putIfAbsent(job.id(), stored) != null) {
+            throw new JobAlreadyExistsException(job.id());
+        }
+        return stored;
+    }
+
+    @Override
+    public List<Job> createAll(List<Job> newJobs) {
+        Objects.requireNonNull(newJobs, "jobs");
+        var ids = new HashSet<JobId>();
+        var stored = new ArrayList<Job>(newJobs.size());
+        for (Job job : newJobs) {
+            requireNew(job);
+            if (!ids.add(job.id())) {
+                throw new IllegalArgumentException("job " + job.id() + " appears twice in one batch");
+            }
+            stored.add(job.withVersion(1));
+        }
+        for (Job job : stored) {
+            if (jobs.containsKey(job.id())) {
+                throw new JobAlreadyExistsException(job.id());
+            }
+        }
+        var inserted = new ArrayList<Job>(stored.size());
+        for (Job job : stored) {
+            if (jobs.putIfAbsent(job.id(), job) != null) {
+                // Lost a race with a concurrent create: take back what this batch stored.
+                inserted.forEach(done -> jobs.remove(done.id(), done));
+                throw new JobAlreadyExistsException(job.id());
+            }
+            inserted.add(job);
+        }
+        return List.copyOf(stored);
+    }
+
+    private static void requireNew(Job job) {
         Objects.requireNonNull(job, "job");
         if (job.version() != 0 || job.history().size() != 1) {
             throw new IllegalArgumentException(
                     "job " + job.id() + " is not new: version " + job.version()
                             + ", " + job.history().size() + " state changes");
         }
-        Job stored = job.withVersion(1);
-        if (jobs.putIfAbsent(job.id(), stored) != null) {
-            throw new JobAlreadyExistsException(job.id());
-        }
-        return stored;
     }
 
     @Override
@@ -204,6 +258,10 @@ public final class InMemoryJobStorage implements JobStorage {
         for (Job job : expired) {
             // Removes the job only if nobody wrote it since the scan.
             if (jobs.remove(job.id(), job)) {
+                RunKey run = runsByJob.remove(job.id());
+                if (run != null) {
+                    runs.remove(run, job.id());
+                }
                 removed++;
             }
         }
@@ -262,6 +320,99 @@ public final class InMemoryJobStorage implements JobStorage {
     public void releaseMaster(String serverId) {
         Objects.requireNonNull(serverId, "serverId");
         master.updateAndGet(current -> current != null && current.owner().equals(serverId) ? null : current);
+    }
+
+    // ---------------------------------------------------------------- recurring jobs
+
+    @Override
+    public RecurringJob saveRecurringJob(RecurringJobDefinition definition) {
+        Objects.requireNonNull(definition, "definition");
+        Instant now = clock.instant();
+        return recurringJobs.compute(definition.id(), (id, stored) -> {
+            if (stored == null) {
+                return RecurringJob.create(definition, now).withVersion(1);
+            }
+            RecurringJob updated = stored.update(definition, now);
+            return updated == stored ? stored : updated.withVersion(stored.version() + 1);
+        });
+    }
+
+    @Override
+    public Optional<RecurringJob> findRecurringJob(String id) {
+        return Optional.ofNullable(recurringJobs.get(Objects.requireNonNull(id, "id")));
+    }
+
+    @Override
+    public Page<RecurringJob> findRecurringJobs(PageRequest page) {
+        Objects.requireNonNull(page, "page");
+        List<RecurringJob> all = recurringJobs.values().stream()
+                .sorted(Comparator.comparing(RecurringJob::id))
+                .toList();
+        return new Page<>(all.stream().skip(page.offset()).limit(page.limit()).toList(), all.size(), page);
+    }
+
+    @Override
+    public List<RecurringJob> findDueRecurringJobs(Instant dueBy, int limit) {
+        Objects.requireNonNull(dueBy, "dueBy");
+        requireLimit(limit);
+        return recurringJobs.values().stream()
+                .filter(recurring -> !recurring.nextRunAt().isAfter(dueBy))
+                .sorted(Comparator.comparing(RecurringJob::nextRunAt).thenComparing(RecurringJob::id))
+                .limit(limit)
+                .toList();
+    }
+
+    @Override
+    public ScheduledRuns scheduleRecurringRuns(RecurringJob recurringJob, List<RecurringRun> newRuns,
+            Instant nextRunAt) {
+        Objects.requireNonNull(recurringJob, "recurringJob");
+        Objects.requireNonNull(nextRunAt, "nextRunAt");
+        var slots = new HashSet<Instant>();
+        for (RecurringRun run : Objects.requireNonNull(newRuns, "runs")) {
+            if (!slots.add(run.slot())) {
+                throw new IllegalArgumentException("two runs of recurring job " + recurringJob.id()
+                        + " are for slot " + run.slot());
+            }
+        }
+        var created = new ArrayList<Job>(newRuns.size());
+        // compute() locks the recurring job's entry, so the version check, the runs and the move of
+        // the next run are one atomic step for every scheduler of this recurring job.
+        RecurringJob stored = recurringJobs.compute(recurringJob.id(), (id, current) -> {
+            if (current == null) {
+                throw new RecurringJobNotFoundException(id);
+            }
+            if (current.version() != recurringJob.version()) {
+                throw new RecurringJobVersionConflictException(id, recurringJob.version(), current.version());
+            }
+            for (RecurringRun run : newRuns) {
+                Job job = run.job().withVersion(1);
+                var key = new RunKey(id, run.slot());
+                if (runs.putIfAbsent(key, job.id()) == null) {
+                    runsByJob.put(job.id(), key);
+                    jobs.put(job.id(), job);
+                    created.add(job);
+                }
+            }
+            return current.withNextRunAt(nextRunAt).withVersion(current.version() + 1);
+        });
+        return new ScheduledRuns(stored, created);
+    }
+
+    @Override
+    public boolean deleteRecurringJob(String id) {
+        Objects.requireNonNull(id, "id");
+        boolean deleted = recurringJobs.remove(id) != null;
+        runs.keySet().removeIf(key -> {
+            if (!key.recurringJobId().equals(id)) {
+                return false;
+            }
+            JobId job = runs.get(key);
+            if (job != null) {
+                runsByJob.remove(job, key);
+            }
+            return true;
+        });
+        return deleted;
     }
 
     private static Instant max(Instant a, Instant b) {
