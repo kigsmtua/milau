@@ -43,7 +43,7 @@ jobs:
           -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64,JAVA_HOME_${{ matrix.java }}_X64
           -Porg.gradle.java.installations.auto-download=false
 
-      # The chaos suites kill worker JVMs mid-job and restart PostgreSQL. They take minutes, so
+      # The chaos suites kill worker JVMs mid-job and restart PostgreSQL and Redis. They take minutes, so
       # they run once, on the minimum JDK.
       - name: Chaos tests
         if: matrix.java == 25

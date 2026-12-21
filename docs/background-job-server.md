@@ -56,7 +56,7 @@ A server treats a job as its own only while its lease is surely valid. It tracks
 Either way the server interrupts the handler and records no failure. Another server claims the job once its lease has expired, and runs it as a new attempt. So **a job never runs on two servers at once while its lease is valid**, provided that:
 
 - handlers stop when interrupted (`Thread.sleep`, blocking I/O and `InterruptedException` checks all do);
-- the servers' clocks agree to within a fifth of the lease. The PostgreSQL provider stamps leases with each node's clock.
+- the servers' clocks agree to within a fifth of the lease. The PostgreSQL and Redis providers stamp leases with each node's clock.
 
 The guarantee is at-least-once. A job may run again if it was interrupted: by a graceful shutdown, by a crash of its server, or because it ran while its storage was unreachable. Write handlers that can run more than once.
 
@@ -128,9 +128,10 @@ Structured concurrency (`StructuredTaskScope`) is still a preview API in Java 25
 
 ## Chaos tests
 
-The roadmap's P1 exit criterion is that no job is lost, and no job runs on two servers at once while its lease is valid, when workers are killed mid-job, several servers run concurrently and storage restarts. Two chaos suites test it. Both are tagged `chaos`: `./gradlew test` leaves them out, and `./gradlew chaosTest` runs them. CI runs them on JDK 25.
+The roadmap's P1 exit criterion is that no job is lost, and no job runs on two servers at once while its lease is valid, when workers are killed mid-job, several servers run concurrently and storage restarts. Three chaos suites test it. All are tagged `chaos`: `./gradlew test` leaves them out, and `./gradlew chaosTest` runs them. CI runs them on JDK 25.
 
 - **`PostgresChaosTest`** (`milau-storage-postgres`) starts four worker JVMs on one PostgreSQL in a container. Jobs keep arriving, and most run longer than a lease. The test kills a worker with `kill -9` five times, starting a replacement each time, and stops and restarts PostgreSQL once for longer than a lease. Afterwards it requires every job to be SUCCEEDED. It then reads the workers' journals and checks that no two attempts of one job overlapped in time. Each journal is a file in which every attempt records its start, its progress every 25 ms, and its end.
+- **`RedisChaosTest`** (`milau-storage-redis`) runs the same scenario and checks on Redis, with the append-only file on. Instead of stopping Redis, it kills it with SIGKILL, and Redis reloads every job from its append-only file when it starts again (see [Redis storage](storage-redis.md)).
 - **`InMemoryChaosTest`** (`milau-core`) runs the same checks with every server in one JVM. A killed server is cut off from storage and its handlers freeze. Half the servers are cut off twice while the others keep claiming, and storage is taken away from every server once.
 
 The overlap check is stricter than the guarantee: it fails on any overlap, even after a lease expired. The in-memory suite was also run against a server with its lease watchdog disabled, and it caught the double runs.

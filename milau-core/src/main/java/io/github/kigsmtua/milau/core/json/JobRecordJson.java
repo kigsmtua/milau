@@ -1,9 +1,8 @@
-package io.github.kigsmtua.milau.storage.postgres;
+package io.github.kigsmtua.milau.core.json;
 
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.StateChange;
-import io.github.kigsmtua.milau.core.json.JsonMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -12,8 +11,9 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Writes a job's state history and metadata as the JSON kept in the {@code history} and
- * {@code metadata} columns, and reads them back.
+ * The JSON that storage providers keep beside a job's other fields: its state history, its metadata
+ * and lists of strings such as its labels. Every provider writes them the same way, so the stored
+ * form is the same whichever store holds the job.
  *
  * <p>The history is an array of objects, oldest first. Each has {@code state} and {@code at} (an
  * ISO-8601 UTC timestamp) and the facts of its state:
@@ -26,16 +26,30 @@ import java.util.Objects;
  * FAILED      failure: {type, message, details}
  * DELETED     reason
  * </pre>
+ *
+ * <p>Metadata is an object mapping strings to strings, and a list of strings is an array of strings.
+ * Every read method throws {@link IllegalArgumentException} for JSON of the wrong shape.
  */
-final class JobJson {
+public final class JobRecordJson {
 
     private final JsonMapper mapper;
 
-    JobJson(JsonMapper mapper) {
+    /**
+     * Creates a codec on a JSON mapper.
+     *
+     * @param mapper the mapper that writes and parses the JSON
+     */
+    public JobRecordJson(JsonMapper mapper) {
         this.mapper = Objects.requireNonNull(mapper, "mapper");
     }
 
-    String writeHistory(List<StateChange> history) {
+    /**
+     * Writes a state history.
+     *
+     * @param history the state changes, oldest first
+     * @return a JSON array
+     */
+    public String writeHistory(List<StateChange> history) {
         var entries = new ArrayList<Map<String, Object>>(history.size());
         for (StateChange change : history) {
             var entry = new LinkedHashMap<String, Object>();
@@ -68,7 +82,14 @@ final class JobJson {
         return mapper.toJson(entries);
     }
 
-    List<StateChange> readHistory(String json) {
+    /**
+     * Reads a state history written by {@link #writeHistory}.
+     *
+     * @param json a JSON array
+     * @return the state changes, oldest first
+     * @throws IllegalArgumentException if the JSON is not a history
+     */
+    public List<StateChange> readHistory(String json) {
         if (!(mapper.fromJson(json, Object.class) instanceof List<?> entries)) {
             throw new IllegalArgumentException("history must be a JSON array");
         }
@@ -92,11 +113,24 @@ final class JobJson {
         return history;
     }
 
-    String writeMetadata(Map<String, String> metadata) {
+    /**
+     * Writes metadata.
+     *
+     * @param metadata the metadata
+     * @return a JSON object
+     */
+    public String writeMetadata(Map<String, String> metadata) {
         return mapper.toJson(metadata);
     }
 
-    Map<String, String> readMetadata(String json) {
+    /**
+     * Reads metadata written by {@link #writeMetadata}.
+     *
+     * @param json a JSON object of strings
+     * @return the metadata, in the order of the JSON
+     * @throws IllegalArgumentException if the JSON is not an object of strings
+     */
+    public Map<String, String> readMetadata(String json) {
         if (!(mapper.fromJson(json, Object.class) instanceof Map<?, ?> object)) {
             throw new IllegalArgumentException("metadata must be a JSON object");
         }
@@ -108,6 +142,37 @@ final class JobJson {
             metadata.put(key, value);
         }
         return metadata;
+    }
+
+    /**
+     * Writes a list of strings, such as a job's labels.
+     *
+     * @param strings the strings
+     * @return a JSON array
+     */
+    public String writeStrings(List<String> strings) {
+        return mapper.toJson(strings);
+    }
+
+    /**
+     * Reads a list of strings written by {@link #writeStrings}.
+     *
+     * @param json a JSON array of strings
+     * @return the strings, in order
+     * @throws IllegalArgumentException if the JSON is not an array of strings
+     */
+    public List<String> readStrings(String json) {
+        if (!(mapper.fromJson(json, Object.class) instanceof List<?> items)) {
+            throw new IllegalArgumentException("a list of strings must be a JSON array");
+        }
+        var strings = new ArrayList<String>(items.size());
+        for (Object item : items) {
+            if (!(item instanceof String text)) {
+                throw new IllegalArgumentException("a list of strings must hold only strings");
+            }
+            strings.add(text);
+        }
+        return strings;
     }
 
     private static JobFailure failure(Map<?, ?> entry) {

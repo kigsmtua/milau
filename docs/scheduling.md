@@ -3,7 +3,7 @@
 Milau runs a job now (`JobClient.enqueue`), at a time (`JobClient.schedule`), or on a schedule, as a **recurring job**. This page covers recurring jobs, the cron dialect, time zones and daylight saving time, missed runs, and bulk enqueue.
 
 ```java
-RecurringJobClient recurring = new RecurringJobClient(storage); // InMemoryJobStorage or PostgresJobStorage
+RecurringJobClient recurring = new RecurringJobClient(storage); // InMemoryJobStorage, PostgresJobStorage or RedisJobStorage
 
 recurring.createOrUpdate("reports.daily",
         Schedule.cron("0 9 * * MON-FRI", ZoneId.of("Africa/Nairobi")),
@@ -134,7 +134,7 @@ The master server checks for due recurring jobs every `pollInterval` (one second
 1. works out the runs: one per slot from the next run up to now, each a SCHEDULED job due at its slot, so it is claimable at once;
 2. stores them and the new next run in one atomic step (`RecurringJobStorage.scheduleRecurringRuns`).
 
-**Exactly once per slot.** That step succeeds only if the recurring job is still at the version the master read, and storage keeps at most one run per recurring job id and slot, skipping a slot that has one: a primary key on `(recurring_job_id, slot)` in PostgreSQL, a map keyed by both in memory. Two servers that both believe they are the master for a moment, or a crash between the steps, still make one run per slot. A slot's run then runs at least once, like any job.
+**Exactly once per slot.** That step succeeds only if the recurring job is still at the version the master read, and storage keeps at most one run per recurring job id and slot, skipping a slot that has one: a primary key on `(recurring_job_id, slot)` in PostgreSQL, a hash of slots per recurring job in Redis, a map keyed by both in memory. Two servers that both believe they are the master for a moment, or a crash between the steps, still make one run per slot. A slot's run then runs at least once, like any job.
 
 At most 100 runs per recurring job are made in one round; the rest follow in the next.
 
@@ -161,4 +161,4 @@ List<JobId> ids = client.enqueueAll(
         JobOptions.defaults().withQueue("emails"));
 ```
 
-Every job is stored, or none is: a taken id throws `JobAlreadyExistsException` and stores nothing. It calls `JobStorage.createAll`, which the PostgreSQL provider implements with multi-row inserts of up to 500 jobs each, in one transaction; in a caller's transaction (`PostgresJobStorage.transactional`) it runs under a savepoint, so a failed batch leaves the rest of the transaction as it was.
+Every job is stored, or none is: a taken id throws `JobAlreadyExistsException` and stores nothing. It calls `JobStorage.createAll`, which the PostgreSQL provider implements with multi-row inserts of up to 500 jobs each, in one transaction; in a caller's transaction (`PostgresJobStorage.transactional`) it runs under a savepoint, so a failed batch leaves the rest of the transaction as it was. The Redis provider stores up to 500 jobs in one Lua script, and a larger batch in steps that stay invisible until one last script makes the whole batch visible at once.
