@@ -55,6 +55,7 @@ final class RecurringJobTable {
     private final String selectPage;
     private final String count;
     private final String selectDue;
+    private final String selectDueAfter;
     private final String delete;
     private final String insertRun;
     private final String moveNextRun;
@@ -76,6 +77,8 @@ final class RecurringJobTable {
         count = "select count(*) from " + table;
         selectDue = "select " + COLUMNS + " from " + table
                 + " where next_run_at <= ? order by next_run_at, id limit ?";
+        selectDueAfter = "select " + COLUMNS + " from " + table
+                + " where next_run_at <= ? and (next_run_at, id) > (?, ?) order by next_run_at, id limit ?";
         delete = "delete from " + table + " where id = ?";
         // A slot that already has a run inserts nothing, without an error that would abort the
         // transaction; a concurrent insert of the same slot makes this one wait for its outcome.
@@ -141,19 +144,41 @@ final class RecurringJobTable {
         return new Page<>(items, total, page);
     }
 
+    /**
+     * Reads up to {@code limit} due recurring jobs. A row that cannot be read is logged and skipped,
+     * and the read carries on past it, so fewer than {@code limit} jobs means no more are due.
+     */
     List<RecurringJob> findDue(Connection connection, Instant dueBy, int limit) throws SQLException {
         var due = new ArrayList<RecurringJob>();
-        try (PreparedStatement statement = connection.prepareStatement(selectDue)) {
-            statement.setObject(1, Sql.timestamp(dueBy.truncatedTo(ChronoUnit.MICROS)));
-            statement.setInt(2, limit);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    try {
-                        due.add(read(rows));
-                    } catch (JobStorageException e) {
-                        LOG.warn("Skipping due recurring job {}: it cannot be read", rows.getString(1), e);
+        OffsetDateTime afterNextRunAt = null;
+        String afterId = null;
+        while (due.size() < limit) {
+            int wanted = limit - due.size();
+            int fetched = 0;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    afterId == null ? selectDue : selectDueAfter)) {
+                int parameter = 1;
+                statement.setObject(parameter++, Sql.timestamp(dueBy.truncatedTo(ChronoUnit.MICROS)));
+                if (afterId != null) {
+                    statement.setObject(parameter++, afterNextRunAt);
+                    statement.setString(parameter++, afterId);
+                }
+                statement.setInt(parameter, wanted);
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        fetched++;
+                        afterId = rows.getString(1);
+                        afterNextRunAt = rows.getObject(12, OffsetDateTime.class);
+                        try {
+                            due.add(read(rows));
+                        } catch (JobStorageException e) {
+                            LOG.warn("Skipping due recurring job {}: it cannot be read", afterId, e);
+                        }
                     }
                 }
+            }
+            if (fetched < wanted) {
+                break;
             }
         }
         return List.copyOf(due);

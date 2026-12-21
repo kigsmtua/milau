@@ -340,6 +340,25 @@ class PostgresJobStorageTest {
 
             assertThat(due).extracting(RecurringJob::id).containsExactly("a-first", "d-last");
         }
+
+        @Test
+        void unreadableRowsThatFillTheLimitDoNotHideTheDueJobsBehindThem() throws SQLException {
+            String schema = newSchema();
+            PostgresJobStorage storage = storage(schema);
+            for (String id : List.of("a-bad", "b-bad", "c-bad", "d-good", "e-good", "f-good")) {
+                storage.saveRecurringJob(new RecurringJobDefinition(id, Schedule.cron("0 * * * *", ZoneId.of("UTC")),
+                        "test.recurring", QUEUE, id, "{}", List.of(), Map.of(), 0, MissedRunPolicy.RUN_ONCE));
+            }
+            execute("update " + schema + ".milau_recurring_jobs set zone = 'Mars/Olympus_Mons' where id like '%-bad'");
+            Instant dueBy = START.plus(Duration.ofHours(1));
+
+            assertThat(storage.findDueRecurringJobs(dueBy, 2)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good");
+            assertThat(storage.findDueRecurringJobs(dueBy, 3)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good", "f-good");
+            assertThat(storage.findDueRecurringJobs(dueBy, 10)).extracting(RecurringJob::id)
+                    .containsExactly("d-good", "e-good", "f-good");
+        }
     }
 
     @Nested
