@@ -161,7 +161,7 @@ Kotlin lambdas passed as a `JobLambda` or `IocJobLambda` work the same way. The 
 
 ```kotlin
 client.enqueue(JobLambda { mailer.sendWelcome(userId, "en-GB") })
-client.enqueue(Mailer::class.java, IocJobLambda { it.sendWelcome(userId, "en-GB") })
+client.enqueue(IocJobLambda<Mailer> { it.sendWelcome(userId, "en-GB") })
 client.enqueue(JobLambda { sendReport(region) })   // a top-level function: a static method of its file class
 ```
 
