@@ -19,6 +19,9 @@ import org.springframework.context.SmartLifecycle;
  * server's graceful shutdown, so in-flight requests and running jobs drain together. Spring waits for
  * the phase up to {@code spring.lifecycle.timeout-per-shutdown-phase}; if that runs out first, the
  * server's destroy method waits for the shutdown to finish before storage is closed.
+ *
+ * <p>Stopping closes the server for good: it cannot be started again, so a context that is stopped
+ * and then started again (or a CRaC checkpoint and restore) is not supported.
  */
 final class MilauServerLifecycle implements SmartLifecycle {
 

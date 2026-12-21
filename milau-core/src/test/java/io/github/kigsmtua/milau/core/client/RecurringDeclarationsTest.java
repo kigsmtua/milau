@@ -56,6 +56,17 @@ class RecurringDeclarationsTest {
     static final class SpecialReports extends Reports {
     }
 
+    interface Rebuilder {
+        void rebuild();
+    }
+
+    static final class RebuilderImpl implements Rebuilder {
+        @Override
+        @Recurring(id = "rebuilder.rebuild", interval = "PT1H")
+        public void rebuild() {
+        }
+    }
+
     @Test
     void readsAnAnnotatedHandlerClass() {
         RecurringJobDefinition definition =
@@ -100,6 +111,16 @@ class RecurringDeclarationsTest {
     }
 
     @Test
+    void aMethodCanBeCalledThroughAnInterfaceItImplements() throws NoSuchMethodException {
+        RecurringJobDefinition definition = RecurringDeclarations.ofMethod(Rebuilder.class,
+                RebuilderImpl.class.getMethod("rebuild"), json).orElseThrow();
+
+        assertThat(definition.id()).isEqualTo("rebuilder.rebuild");
+        assertThat(MethodCall.fromArgs(definition.args(), json).handler())
+                .isEqualTo(Rebuilder.class.getName() + "#rebuild()");
+    }
+
+    @Test
     void aStaticMethodCanRecur() throws NoSuchMethodException {
         assertThat(RecurringDeclarations.ofMethod(Reports.class, Reports.class.getMethod("cleanUp"), json))
                 .map(RecurringJobDefinition::id)
@@ -123,7 +144,12 @@ class RecurringDeclarationsTest {
         Method rebuild = Reports.class.getMethod("rebuildAll");
         assertThatThrownBy(() -> RecurringDeclarations.ofMethod(String.class, rebuild, json))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("is not a subtype");
+                .hasMessageContaining("neither is a subtype");
+
+        Method unrelated = Reports.class.getMethod("rebuildAll");
+        assertThatThrownBy(() -> RecurringDeclarations.ofMethod(Rebuilder.class, unrelated, json))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nor has a public method it implements");
 
         Method both = Reports.class.getMethod("both");
         assertThatThrownBy(() -> RecurringDeclarations.ofMethod(Reports.class, both, json))

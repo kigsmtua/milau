@@ -26,6 +26,8 @@ import io.github.kigsmtua.milau.spring.boot.TestBeans.Greet;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.GreetHandler;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Mailer;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.NotAHandler;
+import io.github.kigsmtua.milau.spring.boot.TestBeans.Rebuilder;
+import io.github.kigsmtua.milau.spring.boot.TestBeans.RebuilderImpl;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.RecurringWithParameter;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.ReportService;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Reports;
@@ -161,6 +163,28 @@ class MilauAutoConfigurationTest {
         recurring.trigger("test.reports-impl.rebuild");
         ReportsImpl bean = (ReportsImpl) context.getBean(ReportService.class);
         await(() -> bean.rebuilds.get() == 1);
+    }
+
+    @Test
+    void runsARecurringMethodOfAJdkProxiedBeanThroughItsInterface() {
+        runner.withUserConfiguration(JdkProxiedRebuilderConfig.class).run(context -> {
+            assertThat(AopUtils.isJdkDynamicProxy(context.getBean(Rebuilder.class))).isTrue();
+            RecurringJobClient recurring = context.getBean(RecurringJobClient.class);
+            RecurringJob rebuild = recurring.find("test.rebuilder.rebuild").orElseThrow();
+            assertThat(rebuild.definition().name()).isEqualTo("TestBeans$Rebuilder.rebuild");
+
+            recurring.trigger("test.rebuilder.rebuild");
+            await(() -> context.getBean(JdkProxiedRebuilderConfig.class).target.rebuilds.get() == 1);
+        });
+    }
+
+    @Test
+    void refusesARecurringMethodAJdkProxyCannotReach() {
+        runner.withUserConfiguration(JdkProxiedReportServiceConfig.class).run(context -> assertThat(context)
+                .getFailure()
+                .rootCause()
+                .hasMessageContaining("TestBeans$ReportsImpl#rebuild cannot be run")
+                .hasMessageContaining("is a JDK proxy of its interfaces"));
     }
 
     @Test
@@ -397,6 +421,24 @@ class MilauAutoConfigurationTest {
             var processor = new DefaultLifecycleProcessor();
             processor.setTimeoutPerShutdownPhase(50);
             return processor;
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class JdkProxiedRebuilderConfig {
+        final RebuilderImpl target = new RebuilderImpl();
+
+        @Bean
+        Rebuilder rebuilder() {
+            return (Rebuilder) new ProxyFactory(target).getProxy();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class JdkProxiedReportServiceConfig {
+        @Bean
+        ReportService reports() {
+            return (ReportService) new ProxyFactory(new ReportsImpl()).getProxy();
         }
     }
 

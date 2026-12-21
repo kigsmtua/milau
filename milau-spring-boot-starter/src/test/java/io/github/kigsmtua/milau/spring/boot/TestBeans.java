@@ -75,6 +75,22 @@ final class TestBeans {
         }
     }
 
+    /** A service type that declares the recurring method its implementation annotates. */
+    public interface Rebuilder {
+        void rebuild();
+    }
+
+    /** An implementation a JDK proxy of {@link Rebuilder} wraps. */
+    public static class RebuilderImpl implements Rebuilder {
+        final AtomicInteger rebuilds = new AtomicInteger();
+
+        @Override
+        @Recurring(id = "test.rebuilder.rebuild", interval = "PT1H")
+        public void rebuild() {
+            rebuilds.incrementAndGet();
+        }
+    }
+
     /** {@link Recurring} on a class that is not a handler: a mistake. */
     @Recurring(id = "test.not-a-handler", interval = "PT1H")
     public static class NotAHandler {
