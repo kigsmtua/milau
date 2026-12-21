@@ -27,6 +27,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The SQL behind recurring jobs: the {@code milau_recurring_jobs} table and the
@@ -34,6 +36,8 @@ import java.util.Optional;
  * {@link #save} and {@link #scheduleRuns} must run inside one.
  */
 final class RecurringJobTable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(RecurringJobTable.class);
 
     private static final String COLUMNS = "id, schedule, zone, type, queue, name, args, labels, metadata, "
             + "max_retries, missed_run_policy, next_run_at, created_at, updated_at, version";
@@ -144,7 +148,11 @@ final class RecurringJobTable {
             statement.setInt(2, limit);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    due.add(read(rows));
+                    try {
+                        due.add(read(rows));
+                    } catch (JobStorageException e) {
+                        LOG.warn("Skipping due recurring job {}: it cannot be read", rows.getString(1), e);
+                    }
                 }
             }
         }

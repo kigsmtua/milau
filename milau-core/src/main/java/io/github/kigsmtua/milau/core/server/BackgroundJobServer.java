@@ -118,6 +118,8 @@ public final class BackgroundJobServer implements AutoCloseable {
     /** The longest a retry reason quotes the error message. */
     private static final int MAX_REASON_MESSAGE = 500;
 
+    private static final Duration DEFAULT_MISSED_RUN_THRESHOLD = Duration.ofMinutes(1);
+
     private enum Lifecycle { NEW, RUNNING, STOPPING, STOPPED }
 
     private final JobStorage storage;
@@ -173,6 +175,18 @@ public final class BackgroundJobServer implements AutoCloseable {
             throw new IllegalArgumentException("serverTimeout " + serverTimeout
                     + " must be longer than heartbeatInterval " + heartbeatInterval);
         }
+        Duration takeover = serverTimeout.plus(heartbeatInterval).plus(pollInterval);
+        Duration missedRunThreshold;
+        if (builder.missedRunThreshold == null) {
+            missedRunThreshold = takeover.compareTo(DEFAULT_MISSED_RUN_THRESHOLD) > 0
+                    ? takeover : DEFAULT_MISSED_RUN_THRESHOLD;
+        } else if (builder.missedRunThreshold.compareTo(takeover) <= 0) {
+            throw new IllegalArgumentException("missedRunThreshold " + builder.missedRunThreshold
+                    + " must be longer than a master takeover " + takeover
+                    + " (serverTimeout plus heartbeatInterval plus pollInterval)");
+        } else {
+            missedRunThreshold = builder.missedRunThreshold;
+        }
         this.shutdownTimeout = builder.shutdownTimeout;
         this.succeededRetention = builder.succeededRetention;
         this.deletedRetention = builder.deletedRetention;
@@ -187,7 +201,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         List<RecurringJobDefinition> declared = handlers.recurringJobs();
         if (storage instanceof RecurringJobStorage recurring) {
             this.recurringStorage = recurring;
-            this.recurringScheduler = new RecurringJobScheduler(recurring, clock, builder.missedRunThreshold);
+            this.recurringScheduler = new RecurringJobScheduler(recurring, clock, missedRunThreshold);
         } else if (declared.isEmpty()) {
             this.recurringStorage = null;
             this.recurringScheduler = null;
@@ -777,7 +791,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         private Duration shutdownTimeout = Duration.ofSeconds(30);
         private Duration succeededRetention = Duration.ofHours(36);
         private Duration deletedRetention = Duration.ofHours(36);
-        private Duration missedRunThreshold = Duration.ofMinutes(1);
+        private Duration missedRunThreshold;
         private RetryFilter retryFilter = RetryFilter.defaults();
         private final List<JobFilter> filters = new ArrayList<>();
         private JsonMapper jsonMapper;
@@ -923,11 +937,13 @@ public final class BackgroundJobServer implements AutoCloseable {
          * Sets how late a recurring job's slot may be scheduled before it counts as missed. A slot
          * that came due less than this ago gets its run, however late; an older one was missed while
          * no server was scheduling, and the recurring job's
-         * {@link io.github.kigsmtua.milau.core.recurring.MissedRunPolicy} decides about it. Keep it
-         * longer than a master takeover, {@code serverTimeout} plus {@code heartbeatInterval}.
-         * Default one minute.
+         * {@link io.github.kigsmtua.milau.core.recurring.MissedRunPolicy} decides about it. It must be
+         * longer than a master takeover, {@code serverTimeout} plus {@code heartbeatInterval} plus
+         * {@code pollInterval}, so slots that fall due while the master changes are late rather than
+         * missed; {@link #build()} rejects a shorter one. Default one minute, or the takeover time if
+         * that is longer.
          *
-         * @param newMissedRunThreshold positive
+         * @param newMissedRunThreshold longer than a master takeover
          * @return this builder
          */
         public Builder missedRunThreshold(Duration newMissedRunThreshold) {
@@ -1010,6 +1026,9 @@ public final class BackgroundJobServer implements AutoCloseable {
          * Creates the server. Call {@link BackgroundJobServer#start()} to start it.
          *
          * @return the server, not yet started
+         * @throws IllegalArgumentException if {@code serverTimeout} is not longer than
+         *     {@code heartbeatInterval}, or {@code missedRunThreshold} is not longer than a master
+         *     takeover
          */
         public BackgroundJobServer build() {
             return new BackgroundJobServer(this);

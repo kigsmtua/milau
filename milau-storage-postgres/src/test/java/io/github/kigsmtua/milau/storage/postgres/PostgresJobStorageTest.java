@@ -12,6 +12,10 @@ import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
+import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
+import io.github.kigsmtua.milau.core.recurring.RecurringJob;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobAlreadyExistsException;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
@@ -24,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -314,6 +319,26 @@ class PostgresJobStorageTest {
             assertThat(storage.claim(new ClaimRequest(QUEUE, "worker-1", 10, LEASE)))
                     .extracting(Job::id)
                     .containsExactly(job.id());
+        }
+    }
+
+    @Nested
+    class RecurringJobs {
+
+        @Test
+        void aDueRecurringJobThatCannotBeReadDoesNotHideTheOthers() throws SQLException {
+            String schema = newSchema();
+            PostgresJobStorage storage = storage(schema);
+            for (String id : List.of("a-first", "b-unknown-zone", "c-bad-schedule", "d-last")) {
+                storage.saveRecurringJob(new RecurringJobDefinition(id, Schedule.cron("0 * * * *", ZoneId.of("UTC")),
+                        "test.recurring", QUEUE, id, "{}", List.of(), Map.of(), 0, MissedRunPolicy.RUN_ONCE));
+            }
+            execute("update " + schema + ".milau_recurring_jobs set zone = 'Mars/Olympus_Mons' where id = 'b-unknown-zone'");
+            execute("update " + schema + ".milau_recurring_jobs set schedule = 'not a schedule' where id = 'c-bad-schedule'");
+
+            List<RecurringJob> due = storage.findDueRecurringJobs(START.plus(Duration.ofHours(1)), 10);
+
+            assertThat(due).extracting(RecurringJob::id).containsExactly("a-first", "d-last");
         }
     }
 

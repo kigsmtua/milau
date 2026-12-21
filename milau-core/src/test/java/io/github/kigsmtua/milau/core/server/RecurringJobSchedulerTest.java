@@ -9,9 +9,13 @@ import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.schedule.Schedule;
+import io.github.kigsmtua.milau.core.storage.JobStorageException;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
 import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
 import io.github.kigsmtua.milau.testing.MutableClock;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -122,6 +126,36 @@ class RecurringJobSchedulerTest {
         assertThat(scheduler.schedule(read, clock.instant())).isZero();
         assertThat(scheduler.schedule(deleted, clock.instant())).isZero();
         assertThat(runs()).isEmpty();
+    }
+
+    @Test
+    void aRecurringJobThatFailsToScheduleDoesNotHoldUpTheOthers() {
+        save("a-first", Schedule.cron("0 * * * *"), MissedRunPolicy.RUN_ONCE);
+        save("b-broken", Schedule.cron("0 * * * *"), MissedRunPolicy.RUN_ONCE);
+        save("c-last", Schedule.cron("0 * * * *"), MissedRunPolicy.RUN_ONCE);
+        RecurringJobStorage failing = (RecurringJobStorage) Proxy.newProxyInstance(
+                RecurringJobStorage.class.getClassLoader(), new Class<?>[] {RecurringJobStorage.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("scheduleRecurringRuns")
+                            && ((RecurringJob) args[0]).id().equals("b-broken")) {
+                        throw new JobStorageException("cannot schedule b-broken");
+                    }
+                    try {
+                        return method.invoke(storage, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        clock.set(Instant.parse("2026-01-01T01:00:00.400Z"));
+
+        assertThat(new RecurringJobScheduler(failing, clock, THRESHOLD).scheduleDue()).isEqualTo(2);
+
+        assertThat(slotsOfRuns("a-first")).containsExactly("2026-01-01T01:00:00Z");
+        assertThat(slotsOfRuns("c-last")).containsExactly("2026-01-01T01:00:00Z");
+        assertThat(slotsOfRuns("b-broken")).isEmpty();
+        assertThat(nextRunAt("b-broken")).as("left for the next round").isEqualTo(Instant.parse("2026-01-01T01:00:00Z"));
+        assertThat(scheduler.scheduleDue()).as("the next round schedules it").isEqualTo(1);
+        assertThat(slotsOfRuns("b-broken")).containsExactly("2026-01-01T01:00:00Z");
     }
 
     // ---------------------------------------------------------------- daylight saving time

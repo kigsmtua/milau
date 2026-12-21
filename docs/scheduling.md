@@ -139,14 +139,16 @@ At most 100 runs per recurring job are made in one round; the rest follow in the
 
 ### Missed runs
 
-A slot that came due less than the server's `missedRunThreshold` ago (one minute by default) is **late**: it gets its run. An older slot was **missed**, which happens only when no server was scheduling, for example while every server was down. Each recurring job's `MissedRunPolicy` decides about missed slots:
+A slot that came due less than the server's `missedRunThreshold` ago (one minute by default, or a master takeover if that is longer) is **late**: it gets its run. An older slot was **missed**, which happens only when no server was scheduling, for example while every server was down. Each recurring job's `MissedRunPolicy` decides about missed slots:
 
 | Policy | After downtime |
 |---|---|
 | `RUN_ONCE` (default) | One run now, for the first missed slot, in place of every slot up to now. Its `milau.recurring-slot` is that first missed slot. |
 | `SKIP` | No run for the missed slots. A slot within the threshold still runs. The next run is the next slot. |
 
-Keep `missedRunThreshold` longer than a master takeover (`serverTimeout` plus `heartbeatInterval`, 25 seconds by default), so slots that fall due while the master changes are late rather than missed.
+`missedRunThreshold` must be longer than a master takeover (`serverTimeout` plus `heartbeatInterval` plus `pollInterval`, 26 seconds by default), so slots that fall due while the master changes are late rather than missed. Left unset, it defaults to one minute or the takeover time, whichever is longer; set explicitly to the takeover time or less, `build()` throws an `IllegalArgumentException`.
+
+A recurring job that fails to schedule, for example because its stored schedule or time zone cannot be read by this server, is logged and retried next round; it does not hold up the other recurring jobs.
 
 ## Bulk enqueue
 

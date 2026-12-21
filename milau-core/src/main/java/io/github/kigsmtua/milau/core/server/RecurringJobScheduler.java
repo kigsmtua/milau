@@ -74,10 +74,13 @@ final class RecurringJobScheduler {
         return created;
     }
 
-    /** Makes the runs of one due recurring job; returns how many were created. */
+    /**
+     * Makes the runs of one due recurring job; returns how many were created. A recurring job that
+     * fails to schedule is logged and left for the next round, so it cannot hold up the others.
+     */
     int schedule(RecurringJob recurringJob, Instant now) {
-        Plan plan = plan(recurringJob, now);
         try {
+            Plan plan = plan(recurringJob, now);
             ScheduledRuns stored = storage.scheduleRecurringRuns(recurringJob, plan.runs(), plan.nextRunAt());
             if (plan.missed()) {
                 LOG.info("Recurring job {} missed its runs from {}; {}", recurringJob.id(),
@@ -91,6 +94,9 @@ final class RecurringJobScheduler {
             // Updated, deleted or scheduled by another server since it was read; the next round
             // sees the current state.
             LOG.debug("Recurring job {} changed before it could be scheduled", recurringJob.id(), e);
+            return 0;
+        } catch (RuntimeException e) {
+            LOG.warn("Could not schedule recurring job {}; trying again next round", recurringJob.id(), e);
             return 0;
         }
     }

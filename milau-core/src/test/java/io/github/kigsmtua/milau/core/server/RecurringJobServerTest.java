@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -145,6 +146,43 @@ class RecurringJobServerTest {
         faulty.down = false;
 
         await(() -> storage.findRecurringJob("tick").isPresent());
+    }
+
+    @Test
+    void theDefaultMissedRunThresholdOutlastsAMasterTakeover() {
+        BackgroundJobServer server = BackgroundJobServer.builder(storage,
+                        JobHandlerRegistry.builder().register(Tick.class, new TickHandler()).build())
+                .pollInterval(Duration.ofMillis(20))
+                .heartbeatInterval(Duration.ofMillis(100))
+                .serverTimeout(Duration.ofMinutes(2))
+                .leaseDuration(Duration.ofHours(1))
+                .clock(clock)
+                .build();
+        servers.add(server.start());
+        await(server::isMaster);
+
+        // 90 seconds late is past one minute but within a takeover, so every slot is late, not missed.
+        clock.advance(Duration.ofSeconds(90));
+
+        await(() -> TICKS.size() == 9);
+        assertThat(TICKS).containsExactlyInAnyOrderElementsOf(IntStream.rangeClosed(1, 9)
+                .mapToObj(i -> START.plusSeconds(10L * i).toString()).toList());
+    }
+
+    @Test
+    void anExplicitMissedRunThresholdMustOutlastAMasterTakeover() {
+        // Takeover: serverTimeout 2 min (four heartbeats) + heartbeat 30 s + poll 1 s.
+        BackgroundJobServer.Builder builder = BackgroundJobServer.builder(storage,
+                        JobHandlerRegistry.builder().register(Tick.class, new TickHandler()).build())
+                .heartbeatInterval(Duration.ofSeconds(30));
+
+        assertThatThrownBy(() -> builder.missedRunThreshold(Duration.ofMinutes(2)).build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("PT2M ")
+                .hasMessageContaining("PT2M31S");
+        assertThatThrownBy(() -> builder.missedRunThreshold(Duration.ofSeconds(151)).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        servers.add(builder.missedRunThreshold(Duration.ofSeconds(152)).build());
     }
 
     private BackgroundJobServer start() {

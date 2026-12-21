@@ -32,7 +32,7 @@ server.close(); // graceful: finishes or hands back the running jobs
 | `retryFilter(RetryFilter)` | `RetryFilter.defaults()` | The retry policy. `withoutRetries()` turns retries off. |
 | `filter(JobFilter)` | none | Adds a job filter. |
 | `jsonMapper(JsonMapper)` | Jackson | Reads a job's args into its request class. |
-| `missedRunThreshold(Duration)` | 1 min | How late a recurring job's slot may be and still get its run. Older slots were missed, and the recurring job's missed-run policy decides about them. See [scheduling](scheduling.md#missed-runs). |
+| `missedRunThreshold(Duration)` | 1 min, or a master takeover if longer | How late a recurring job's slot may be and still get its run. Older slots were missed, and the recurring job's missed-run policy decides about them. It must be longer than a master takeover (`serverTimeout` + `heartbeatInterval` + `pollInterval`); `build()` rejects a shorter one. See [scheduling](scheduling.md#missed-runs). |
 | `clock(Clock)` | system UTC | Dates retries and recurring runs. Storage's clock times everything else. |
 | `name(String)` | host and pid | The server's name. Its id is the name plus a random suffix, and that id owns every lease the server holds. |
 
