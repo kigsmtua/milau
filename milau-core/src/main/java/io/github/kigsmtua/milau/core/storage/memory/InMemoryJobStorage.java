@@ -11,6 +11,8 @@ import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobVersionConflictException;
 import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.ServerInfo;
+import io.github.kigsmtua.milau.core.storage.ServerStatus;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,6 +22,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
 /**
@@ -39,8 +43,22 @@ public final class InMemoryJobStorage implements JobStorage {
             .comparing((Job job) -> job.readyAt().orElseThrow())
             .thenComparing(Job::id);
 
+    private static final Comparator<Job> EXPIRY_ORDER = Comparator
+            .comparing((Job job) -> job.lease().expiresAt())
+            .thenComparing(Job::id);
+
+    private static final Comparator<ServerStatus> SERVER_ORDER = Comparator
+            .comparing(ServerStatus::firstHeartbeatAt)
+            .thenComparing(ServerStatus::id);
+
     private final ConcurrentHashMap<JobId, Job> jobs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ServerStatus> servers = new ConcurrentHashMap<>();
+    private final AtomicReference<MasterLease> master = new AtomicReference<>();
     private final Clock clock;
+
+    /** The master lease: who holds it and until when. */
+    private record MasterLease(String owner, Instant expiresAt) {
+    }
 
     /** Creates an empty storage on the system clock. */
     public InMemoryJobStorage() {
@@ -129,6 +147,12 @@ public final class InMemoryJobStorage implements JobStorage {
     }
 
     @Override
+    public Job release(Job job, String reason) {
+        Objects.requireNonNull(reason, "reason");
+        return write(job, stored -> stored.release(clock.instant(), reason));
+    }
+
+    @Override
     public Job delete(Job job, String reason) {
         Objects.requireNonNull(reason, "reason");
         return write(job, stored -> stored.delete(clock.instant(), reason));
@@ -149,6 +173,121 @@ public final class InMemoryJobStorage implements JobStorage {
                 .toList();
         List<Job> items = matching.stream().skip(page.offset()).limit(page.limit()).toList();
         return new Page<>(items, matching.size(), page);
+    }
+
+    @Override
+    public List<Job> findExpiredLeases(int limit) {
+        requireLimit(limit);
+        Instant now = clock.instant();
+        return jobs.values().stream()
+                .filter(job -> job.lease() != null && job.lease().isExpiredAt(now))
+                .sorted(EXPIRY_ORDER)
+                .limit(limit)
+                .toList();
+    }
+
+    @Override
+    public int purge(JobState state, Duration olderThan, int limit) {
+        requirePurgeable(state);
+        Objects.requireNonNull(olderThan, "olderThan");
+        if (olderThan.isNegative()) {
+            throw new IllegalArgumentException("olderThan must not be negative: " + olderThan);
+        }
+        requireLimit(limit);
+        Instant cutoff = clock.instant().minus(olderThan);
+        List<Job> expired = jobs.values().stream()
+                .filter(job -> job.state() == state && !job.updatedAt().isAfter(cutoff))
+                .sorted(Comparator.comparing(Job::updatedAt).thenComparing(Job::id))
+                .limit(limit)
+                .toList();
+        int removed = 0;
+        for (Job job : expired) {
+            // Removes the job only if nobody wrote it since the scan.
+            if (jobs.remove(job.id(), job)) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    @Override
+    public ServerStatus heartbeat(ServerInfo server) {
+        Objects.requireNonNull(server, "server");
+        Instant now = clock.instant();
+        return servers.compute(server.id(), (id, known) -> known == null
+                ? new ServerStatus(server, now, now)
+                : new ServerStatus(server, known.firstHeartbeatAt(), max(known.firstHeartbeatAt(), now)));
+    }
+
+    @Override
+    public List<ServerStatus> findServers() {
+        return servers.values().stream().sorted(SERVER_ORDER).toList();
+    }
+
+    @Override
+    public boolean removeServer(String serverId) {
+        return servers.remove(Objects.requireNonNull(serverId, "serverId")) != null;
+    }
+
+    @Override
+    public int removeServersSilentFor(Duration timeout) {
+        requirePositive(timeout, "timeout");
+        Instant cutoff = clock.instant().minus(timeout);
+        int removed = 0;
+        for (ServerStatus status : servers.values()) {
+            if (!status.lastHeartbeatAt().isAfter(cutoff) && servers.remove(status.id(), status)) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    @Override
+    public boolean acquireMaster(String serverId, Duration leaseDuration) {
+        Objects.requireNonNull(serverId, "serverId");
+        requirePositive(leaseDuration, "leaseDuration");
+        Instant now = clock.instant();
+        var acquired = new AtomicBoolean();
+        master.updateAndGet(current -> {
+            boolean free = current == null
+                    || current.owner().equals(serverId)
+                    || !now.isBefore(current.expiresAt());
+            acquired.set(free);
+            return free ? new MasterLease(serverId, now.plus(leaseDuration)) : current;
+        });
+        return acquired.get();
+    }
+
+    @Override
+    public void releaseMaster(String serverId) {
+        Objects.requireNonNull(serverId, "serverId");
+        master.updateAndGet(current -> current != null && current.owner().equals(serverId) ? null : current);
+    }
+
+    private static Instant max(Instant a, Instant b) {
+        return a.isAfter(b) ? a : b;
+    }
+
+    private static void requireLimit(int limit) {
+        if (limit < 1 || limit > PageRequest.MAX_LIMIT) {
+            throw new IllegalArgumentException(
+                    "limit must be between 1 and " + PageRequest.MAX_LIMIT + ", got " + limit);
+        }
+    }
+
+    private static void requirePositive(Duration duration, String name) {
+        Objects.requireNonNull(duration, name);
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException(name + " must be positive: " + duration);
+        }
+    }
+
+    private static void requirePurgeable(JobState state) {
+        Objects.requireNonNull(state, "state");
+        if (state != JobState.SUCCEEDED && state != JobState.FAILED && state != JobState.DELETED) {
+            throw new IllegalArgumentException("only SUCCEEDED, FAILED and DELETED jobs can be purged, not "
+                    + state);
+        }
     }
 
     /**

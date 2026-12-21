@@ -34,7 +34,7 @@ The schema is managed by plain SQL files shipped in the module under `io/github/
 
 All of this runs in one transaction, so a failed migration leaves the schema as it was. A migration that changed after it was applied is refused at startup. Migrations recorded by a newer Milau are left alone, so older nodes keep running during a rolling upgrade. To apply the SQL yourself, run the files in order with `search_path` set to your schema, record them in `milau_schema_migrations`, and build with `applyMigrations(false)`.
 
-Version 1 creates one table, `milau_jobs`, with one row per job:
+Version 1 creates `milau_jobs`, with one row per job:
 
 | Column | Holds |
 |---|---|
@@ -45,6 +45,15 @@ Version 1 creates one table, `milau_jobs`, with one row per job:
 | `updated_at`, `history` | When the state last changed, and every state change as a JSON array. |
 
 `metadata` and `history` are `json`, not `jsonb`, because `jsonb` refuses the `\u0000` escape that a job's strings may contain. Two indexes serve the queries: `milau_jobs_claim_idx` on `(queue, ready_at, id)` for the claimable jobs, and `milau_jobs_state_idx` on `(state, id)` for queries by state.
+
+Version 2 adds what [background job servers](background-job-server.md) need:
+
+| Object | Holds |
+|---|---|
+| `milau_servers` | One row per server: `id`, `name`, `queues`, `worker_count`, `first_heartbeat_at` and `last_heartbeat_at`. A heartbeat is one `INSERT … ON CONFLICT DO UPDATE`. |
+| `milau_master` | At most one row: the master lease's `owner` and `expires_at`. Taking the lease is a single `INSERT … ON CONFLICT DO UPDATE … WHERE` the row is the caller's or has expired, so concurrent servers see one outcome. |
+| `milau_jobs_lease_idx` | `milau_jobs (lease_expires_at, id)` for jobs with a lease: finds orphaned jobs. |
+| `milau_jobs_retention_idx` | `milau_jobs (state, updated_at)` for `SUCCEEDED`, `FAILED` and `DELETED` jobs: finds jobs to purge. A purge deletes them in batches, skipping rows another transaction has locked. |
 
 ## How claims and writes work
 

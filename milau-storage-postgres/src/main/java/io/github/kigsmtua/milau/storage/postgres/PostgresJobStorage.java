@@ -11,6 +11,8 @@ import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobStorageException;
 import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.ServerInfo;
+import io.github.kigsmtua.milau.core.storage.ServerStatus;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -52,11 +54,13 @@ public final class PostgresJobStorage implements JobStorage {
     private final DataSource dataSource;
     private final String schema;
     private final JobTable table;
+    private final ServerTable servers;
 
     private PostgresJobStorage(DataSource dataSource, String schema, Clock clock, JsonMapper jsonMapper) {
         this.dataSource = dataSource;
         this.schema = schema;
         this.table = new JobTable(Sql.quoteSchema(schema), clock, new JobJson(jsonMapper));
+        this.servers = new ServerTable(Sql.quoteSchema(schema), clock);
     }
 
     /**
@@ -145,6 +149,11 @@ public final class PostgresJobStorage implements JobStorage {
     }
 
     @Override
+    public Job release(Job job, String reason) {
+        return write(this::withConnection, job, releasing(reason));
+    }
+
+    @Override
     public Job delete(Job job, String reason) {
         return write(this::withConnection, job, deleting(reason));
     }
@@ -160,6 +169,87 @@ public final class PostgresJobStorage implements JobStorage {
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(page, "page");
         return withConnection("find " + state + " jobs", connection -> table.findByState(connection, state, page));
+    }
+
+    @Override
+    public List<Job> findExpiredLeases(int limit) {
+        requireLimit(limit);
+        return withConnection("find expired leases", connection -> table.findExpiredLeases(connection, limit));
+    }
+
+    @Override
+    public int purge(JobState state, Duration olderThan, int limit) {
+        requirePurge(state, olderThan, limit);
+        return withConnection("purge " + state + " jobs",
+                connection -> table.purge(connection, state, table.clock().instant().minus(olderThan), limit));
+    }
+
+    @Override
+    public ServerStatus heartbeat(ServerInfo server) {
+        Objects.requireNonNull(server, "server");
+        return withConnection("record the heartbeat of server " + server.id(),
+                connection -> servers.heartbeat(connection, server));
+    }
+
+    @Override
+    public List<ServerStatus> findServers() {
+        return withConnection("find servers", servers::findAll);
+    }
+
+    @Override
+    public boolean removeServer(String serverId) {
+        Objects.requireNonNull(serverId, "serverId");
+        return withConnection("remove server " + serverId, connection -> servers.remove(connection, serverId));
+    }
+
+    @Override
+    public int removeServersSilentFor(Duration timeout) {
+        requirePositive(timeout, "timeout");
+        return withConnection("remove silent servers", connection -> servers.removeSilentFor(connection, timeout));
+    }
+
+    @Override
+    public boolean acquireMaster(String serverId, Duration leaseDuration) {
+        Objects.requireNonNull(serverId, "serverId");
+        requirePositive(leaseDuration, "leaseDuration");
+        return withConnection("acquire the master lease for " + serverId,
+                connection -> servers.acquireMaster(connection, serverId, leaseDuration));
+    }
+
+    @Override
+    public void releaseMaster(String serverId) {
+        Objects.requireNonNull(serverId, "serverId");
+        withConnection("release the master lease of " + serverId, connection -> {
+            servers.releaseMaster(connection, serverId);
+            return null;
+        });
+    }
+
+    private static void requireLimit(int limit) {
+        if (limit < 1 || limit > PageRequest.MAX_LIMIT) {
+            throw new IllegalArgumentException(
+                    "limit must be between 1 and " + PageRequest.MAX_LIMIT + ", got " + limit);
+        }
+    }
+
+    private static void requirePositive(Duration duration, String name) {
+        Objects.requireNonNull(duration, name);
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException(name + " must be positive: " + duration);
+        }
+    }
+
+    private static void requirePurge(JobState state, Duration olderThan, int limit) {
+        Objects.requireNonNull(state, "state");
+        if (state != JobState.SUCCEEDED && state != JobState.FAILED && state != JobState.DELETED) {
+            throw new IllegalArgumentException(
+                    "only SUCCEEDED, FAILED and DELETED jobs can be purged, not " + state);
+        }
+        Objects.requireNonNull(olderThan, "olderThan");
+        if (olderThan.isNegative()) {
+            throw new IllegalArgumentException("olderThan must not be negative: " + olderThan);
+        }
+        requireLimit(limit);
     }
 
     // ---------------------------------------------------------------- operations shared with the view
@@ -211,6 +301,11 @@ public final class PostgresJobStorage implements JobStorage {
     private UnaryOperator<Job> enqueuing(String reason) {
         Objects.requireNonNull(reason, "reason");
         return stored -> stored.enqueue(table.clock().instant(), reason);
+    }
+
+    private UnaryOperator<Job> releasing(String reason) {
+        Objects.requireNonNull(reason, "reason");
+        return stored -> stored.release(table.clock().instant(), reason);
     }
 
     private UnaryOperator<Job> deleting(String reason) {
@@ -266,6 +361,11 @@ public final class PostgresJobStorage implements JobStorage {
         }
 
         @Override
+        public Job release(Job job, String reason) {
+            return write(this::onConnection, job, releasing(reason));
+        }
+
+        @Override
         public Job delete(Job job, String reason) {
             return write(this::onConnection, job, deleting(reason));
         }
@@ -281,6 +381,59 @@ public final class PostgresJobStorage implements JobStorage {
             Objects.requireNonNull(state, "state");
             Objects.requireNonNull(page, "page");
             return onConnection("find " + state + " jobs", c -> table.findByState(c, state, page));
+        }
+
+        @Override
+        public List<Job> findExpiredLeases(int limit) {
+            requireLimit(limit);
+            return onConnection("find expired leases", c -> table.findExpiredLeases(c, limit));
+        }
+
+        @Override
+        public int purge(JobState state, Duration olderThan, int limit) {
+            requirePurge(state, olderThan, limit);
+            return onConnection("purge " + state + " jobs",
+                    c -> table.purge(c, state, table.clock().instant().minus(olderThan), limit));
+        }
+
+        @Override
+        public ServerStatus heartbeat(ServerInfo server) {
+            Objects.requireNonNull(server, "server");
+            return onConnection("record the heartbeat of server " + server.id(), c -> servers.heartbeat(c, server));
+        }
+
+        @Override
+        public List<ServerStatus> findServers() {
+            return onConnection("find servers", servers::findAll);
+        }
+
+        @Override
+        public boolean removeServer(String serverId) {
+            Objects.requireNonNull(serverId, "serverId");
+            return onConnection("remove server " + serverId, c -> servers.remove(c, serverId));
+        }
+
+        @Override
+        public int removeServersSilentFor(Duration timeout) {
+            requirePositive(timeout, "timeout");
+            return onConnection("remove silent servers", c -> servers.removeSilentFor(c, timeout));
+        }
+
+        @Override
+        public boolean acquireMaster(String serverId, Duration leaseDuration) {
+            Objects.requireNonNull(serverId, "serverId");
+            requirePositive(leaseDuration, "leaseDuration");
+            return onConnection("acquire the master lease for " + serverId,
+                    c -> servers.acquireMaster(c, serverId, leaseDuration));
+        }
+
+        @Override
+        public void releaseMaster(String serverId) {
+            Objects.requireNonNull(serverId, "serverId");
+            onConnection("release the master lease of " + serverId, c -> {
+                servers.releaseMaster(c, serverId);
+                return null;
+            });
         }
 
         private <T> T onConnection(String action, TableWork<T> work) {

@@ -10,7 +10,8 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Where jobs live: the SPI every storage provider implements.
+ * Where jobs live, and how background job servers coordinate: the SPI every storage provider
+ * implements.
  *
  * <p>The contract, which the conformance suite in {@code milau-test-fixtures} tests:
  *
@@ -27,6 +28,8 @@ import java.util.Optional;
  *       expires the job can be claimed again.
  *   <li><b>Time</b> comes from the provider's clock, so claims and lease expiry are judged on one
  *       time line.
+ *   <li><b>One master.</b> {@link #acquireMaster} is atomic: at most one server holds a valid
+ *       master lease at any time.
  *   <li>A missing job makes a write throw {@link JobNotFoundException}.
  *   <li>Implementations are thread-safe.
  * </ul>
@@ -114,6 +117,20 @@ public interface JobStorage {
     Job enqueue(Job job, String reason);
 
     /**
+     * Hands a PROCESSING job back without counting its attempt, with {@link Job#release}: it moves to
+     * ENQUEUED, its lease is released and the attempt its claim counted is taken back, so the next
+     * claim starts the same attempt again. A server calls it for a job it stopped because the server
+     * shuts down.
+     *
+     * @param job the job as the lease holder last read it
+     * @param reason why
+     * @return the stored, enqueued job
+     * @throws JobVersionConflictException if the job changed since it was read
+     * @throws IllegalStateException if the job is not PROCESSING
+     */
+    Job release(Job job, String reason);
+
+    /**
      * Moves a job to DELETED and releases any lease. The job stays stored, is never claimed and can
      * be restored with {@link #enqueue} or {@link #reschedule}.
      *
@@ -140,4 +157,79 @@ public interface JobStorage {
      * @return the page, with the total number of jobs in the state
      */
     Page<Job> findByState(JobState state, PageRequest page);
+
+    /**
+     * Reads the PROCESSING jobs whose lease has expired: jobs whose worker stopped heartbeating,
+     * most likely because it crashed. Oldest expiry first, ties broken by id.
+     *
+     * @param limit the most jobs to return, from 1 to {@link PageRequest#MAX_LIMIT}
+     * @return the jobs, possibly none
+     */
+    List<Job> findExpiredLeases(int limit);
+
+    /**
+     * Removes jobs for good: up to {@code limit} jobs in {@code state} whose last state change is at
+     * least {@code olderThan} ago. This is retention, not a state move; a removed job is gone.
+     *
+     * @param state {@link JobState#SUCCEEDED}, {@link JobState#FAILED} or {@link JobState#DELETED}
+     * @param olderThan how long ago the job must have entered its state; not negative
+     * @param limit the most jobs to remove, from 1 to {@link PageRequest#MAX_LIMIT}
+     * @return how many jobs were removed
+     * @throws IllegalArgumentException if {@code state} is one a job can still run from
+     */
+    int purge(JobState state, Duration olderThan, int limit);
+
+    // ---------------------------------------------------------------- background job servers
+
+    /**
+     * Records a server's heartbeat: stores the server if it is new, otherwise replaces what it
+     * announced and moves its last heartbeat to now.
+     *
+     * @param server what the server announces
+     * @return the server as stored
+     */
+    ServerStatus heartbeat(ServerInfo server);
+
+    /**
+     * Reads every known server, the one storage first heard from first, ties broken by id.
+     *
+     * @return the servers, possibly none
+     */
+    List<ServerStatus> findServers();
+
+    /**
+     * Forgets a server, as it does when it shuts down.
+     *
+     * @param serverId the server's id
+     * @return {@code true} if the server was known
+     */
+    boolean removeServer(String serverId);
+
+    /**
+     * Forgets every server whose last heartbeat is at least {@code timeout} ago.
+     *
+     * @param timeout how long a server may stay silent; positive
+     * @return how many servers were forgotten
+     */
+    int removeServersSilentFor(Duration timeout);
+
+    /**
+     * Tries to become, or stay, the master: the one server that runs cluster-wide maintenance. The
+     * master holds a lease like a job's. The call succeeds if there is no master, if
+     * {@code serverId} is the master already (its lease is then renewed), or if the master's lease
+     * has expired. At most one server holds a valid master lease at any time.
+     *
+     * @param serverId the server that asks
+     * @param leaseDuration how long the master lease lasts from now; positive
+     * @return {@code true} if {@code serverId} holds the master lease when the call returns
+     */
+    boolean acquireMaster(String serverId, Duration leaseDuration);
+
+    /**
+     * Gives up the master lease if {@code serverId} holds it, so another server can take over at
+     * once. Does nothing otherwise.
+     *
+     * @param serverId the server that gives up
+     */
+    void releaseMaster(String serverId);
 }

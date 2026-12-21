@@ -5,21 +5,33 @@
 
 ## Milau 1.0 (in progress)
 
-Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, the storage SPI and an in-memory provider, and `milau-storage-postgres` keeps jobs in PostgreSQL. Nothing runs jobs yet: the background job server comes next, and the other modules are still placeholders.
+Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, the storage SPI, an in-memory provider and the background job server that runs jobs. `milau-storage-postgres` keeps jobs in PostgreSQL. The other modules are still placeholders.
 
 ```java
 @JobType("email.send-welcome")
 record SendWelcomeEmail(long userId) implements JobRequest {}
 
-JobClient client = new JobClient(new InMemoryJobStorage());
+JobStorage storage = new InMemoryJobStorage(); // or PostgresJobStorage
+JobClient client = new JobClient(storage);
 JobId now = client.enqueue(new SendWelcomeEmail(42));
 JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWelcomeEmail(43),
         JobOptions.defaults().withQueue("emails").withLabels("onboarding").withMaxRetries(3));
+
+JobHandlerRegistry handlers = JobHandlerRegistry.builder()
+        .register(SendWelcomeEmail.class, (request, context) -> mailer.sendWelcome(request.userId()))
+        .build();
+try (BackgroundJobServer server = BackgroundJobServer.builder(storage, handlers)
+        .queues("default", "emails")
+        .build()
+        .start()) {
+    // jobs run on virtual threads until the server is closed
+}
 ```
 
 - **Jobs** are immutable records with a UUIDv7 id, a logical type (never a class name), JSON args, labels, metadata and an attempt count. Their portable part is a versioned, language-neutral JSON [job descriptor](docs/job-descriptor.md), so SDKs in other languages can follow.
 - **States:** `SCHEDULED`, `ENQUEUED`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `DELETED`, with an explicit [transition table](docs/job-states.md) and a timestamped history.
-- **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
+- **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write, plus the server registry and master lease. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
+- **Background job server:** each job runs on a virtual thread, under a worker limit. The server claims with leases and renews them while the job runs. Failed jobs are retried with exponential back-off and jitter up to the job's `maxRetries`, then FAILED with the error recorded. Job filters hook into every job, and handlers can read `JobContext.current()` (a `ScopedValue`). One master, elected through storage, recovers orphaned jobs and deletes old SUCCEEDED and DELETED jobs. Shutdown is graceful. Delivery is at-least-once, and no job runs on two servers at once while its lease is valid. Chaos tests check that while worker JVMs are killed with `kill -9` and PostgreSQL restarts ([background job server](docs/background-job-server.md)).
 - **Java 25 or later.** The modules compile for Java 25, the latest LTS, and CI tests them on Java 25 and on the newest GA JDK.
 - **Modules:** `milau-core`, `milau-storage-postgres`, `milau-storage-redis`, `milau-dashboard`, `milau-spring-boot-starter` and `milau-test-fixtures`.
 - **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second. The [PostgreSQL provider](docs/storage-postgres.md) supports PostgreSQL 16 or later, applies its own schema migrations, claims with `FOR UPDATE SKIP LOCKED`, and can create jobs inside your own database transaction.
@@ -33,6 +45,12 @@ JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWel
 ```
 
 Gradle downloads a JDK 25 toolchain if none is installed. The storage tests start PostgreSQL and Redis with [Testcontainers](https://testcontainers.com/), so Docker must be running; they never use a database or Redis server on your machine.
+
+The chaos tests take a few minutes and are not part of `build`. Run them with:
+
+```sh
+./gradlew chaosTest
+```
 
 ## Milau 0.1 (superseded)
 

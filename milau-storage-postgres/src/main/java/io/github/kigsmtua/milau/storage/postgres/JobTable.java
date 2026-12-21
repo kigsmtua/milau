@@ -55,11 +55,14 @@ final class JobTable {
     private final String selectClaimable;
     private final String selectByState;
     private final String countByState;
+    private final String selectExpiredLeases;
+    private final String table;
 
     JobTable(String quotedSchema, Clock clock, JobJson json) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.json = Objects.requireNonNull(json, "json");
         String table = quotedSchema + ".milau_jobs";
+        this.table = table;
         insert = "insert into " + table + " (id, type, queue, name, args, labels, metadata, max_retries, "
                 + "created_at, state, version, attempt, ready_at, lease_owner, lease_expires_at, "
                 + "updated_at, history) "
@@ -80,6 +83,8 @@ final class JobTable {
         selectByState = "select " + JOB_COLUMNS + ", count(*) over () from " + table
                 + " where state = ? order by id limit ? offset ?";
         countByState = "select count(*) from " + table + " where state = ?";
+        selectExpiredLeases = "select " + JOB_COLUMNS + " from " + table
+                + " where lease_expires_at <= ? order by lease_expires_at, id limit ?";
     }
 
     Clock clock() {
@@ -220,6 +225,37 @@ final class JobTable {
             }
         }
         return new Page<>(items, total, page);
+    }
+
+    List<Job> findExpiredLeases(Connection connection, int limit) throws SQLException {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        var jobs = new ArrayList<Job>();
+        try (PreparedStatement statement = connection.prepareStatement(selectExpiredLeases)) {
+            statement.setObject(1, Sql.timestamp(now));
+            statement.setInt(2, limit);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    jobs.add(read(rows));
+                }
+            }
+        }
+        return List.copyOf(jobs);
+    }
+
+    /**
+     * Deletes up to {@code limit} jobs in {@code state} that entered it at or before {@code cutoff}.
+     * Rows another transaction has locked, such as a writer's, are skipped rather than waited for.
+     */
+    int purge(Connection connection, JobState state, Instant cutoff, int limit) throws SQLException {
+        // The state is an enum name, written into the SQL so the planner can match the partial index.
+        String purge = "delete from " + table + " where id in (select id from " + table
+                + " where state = '" + state.name() + "' and updated_at <= ? order by updated_at limit ?"
+                + " for update skip locked)";
+        try (PreparedStatement statement = connection.prepareStatement(purge)) {
+            statement.setObject(1, Sql.timestamp(cutoff.truncatedTo(ChronoUnit.MICROS)));
+            statement.setInt(2, limit);
+            return statement.executeUpdate();
+        }
     }
 
     private OptionalLong version(Connection connection, JobId id) throws SQLException {

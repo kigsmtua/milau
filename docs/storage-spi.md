@@ -13,9 +13,23 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 | `fail(job, failure)` | `PROCESSING` → `FAILED`, and releases the lease. |
 | `reschedule(job, at, reason)` | → `SCHEDULED`, due at `at`, and releases any lease. This is how a retry with back-off is stored. |
 | `enqueue(job, reason)` | → `ENQUEUED`, and releases any lease. |
+| `release(job, reason)` | `PROCESSING` → `ENQUEUED`, releases the lease and takes back the attempt the claim counted. A server uses it for a job it stopped at shutdown. |
 | `delete(job, reason)` | → `DELETED`, and releases any lease. The job is kept and can be restored. |
 | `find(id)` | Reads one job. |
 | `findByState(state, page)` | Reads one page of the jobs in a state, oldest first, with the total count. |
+| `findExpiredLeases(limit)` | Reads `PROCESSING` jobs whose lease has expired, earliest expiry first: the orphans of crashed servers. |
+| `purge(state, olderThan, limit)` | Removes for good up to `limit` `SUCCEEDED`, `FAILED` or `DELETED` jobs that entered their state at least `olderThan` ago. This is retention. Jobs that can still run cannot be purged. |
+
+[Background job servers](background-job-server.md) also coordinate through storage:
+
+| Operation | What it does |
+|---|---|
+| `heartbeat(server)` | Stores a server, or refreshes it: it replaces what the server announced (`ServerInfo`: id, name, queues, worker count) and moves its last heartbeat to now. Returns the `ServerStatus` with the first and last heartbeat times. |
+| `findServers()` | Reads every known server, oldest first. |
+| `removeServer(id)` | Forgets a server, as it does when it shuts down. |
+| `removeServersSilentFor(timeout)` | Forgets every server whose last heartbeat is at least `timeout` ago. |
+| `acquireMaster(id, duration)` | Takes or renews the master lease. It succeeds if there is no master, the caller is the master already, or the master's lease has expired. |
+| `releaseMaster(id)` | Gives up the master lease, if the caller holds it. |
 
 ## Rules every provider keeps
 
@@ -24,6 +38,7 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 3. **Leased claims are exclusive.** While a job's lease is valid no claim takes it, and no two concurrent claims ever take the same job. Once the lease expires the job is claimable again. The former holder's writes then fail on the version check, because the new claim moved the version on.
 4. **One time line.** All times come from the provider's `Clock`, so due times and lease expiry are judged consistently. The conformance suite drives that clock.
 5. **Thread-safe.** Providers are called from many threads, virtual or platform, at once.
+6. **One master.** `acquireMaster` is atomic: at most one server holds a valid master lease at any time, however many ask at once.
 
 A lease that has expired can still be renewed, completed or failed while no other claim has taken the job. The version check proves nobody did, so the work is not thrown away.
 
@@ -46,12 +61,14 @@ class MyJobStorageConformanceTest extends JobStorageConformanceTest {
 }
 ```
 
-The suite covers creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, and concurrency. Its concurrency tests run claimers on virtual threads and prove that no job is claimed twice while its lease is valid, that every expired lease is retaken exactly once, and that racing writers of one version have exactly one winner.
+The suite covers creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, expired leases, purging, the server registry, the master lease, and concurrency. Its concurrency tests run claimers on virtual threads and prove four things: no job is claimed twice while its lease is valid, every expired lease is retaken exactly once, racing writers of one version have exactly one winner, and servers that ask at once elect exactly one master.
 
 ## Providers
 
 - `InMemoryJobStorage` in `milau-core`, described below.
 - `PostgresJobStorage` in `milau-storage-postgres`, for PostgreSQL 16 or later: see [PostgreSQL storage](storage-postgres.md).
+
+`milau-test-fixtures` also has helpers for testing servers on a provider: `FaultyJobStorage`, which fails every call while it is down, and the `ExecutionJournal`, `ChaosJob` and `ChaosJobHandler` that the chaos tests use.
 
 ## The in-memory provider
 

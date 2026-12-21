@@ -218,6 +218,23 @@ class JobTest {
     }
 
     @Test
+    void releaseRequeuesAProcessingJobAndTakesBackItsAttempt() {
+        Job processing = jobIn(PROCESSING);
+
+        Job released = processing.release(T1, "server stopped");
+
+        assertThat(released.current()).isEqualTo(new StateChange.Enqueued(T1, "server stopped"));
+        assertThat(released.lease()).isNull();
+        assertThat(released.attempt()).isZero();
+        assertThat(released.claim(T2, "worker-2", Duration.ofSeconds(10)).attempt()).isEqualTo(1);
+        for (JobState state : List.of(SCHEDULED, ENQUEUED, SUCCEEDED, FAILED, DELETED)) {
+            assertThatThrownBy(() -> jobIn(state).release(T1, "server stopped"))
+                    .as(state.name())
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
     void renewLeaseChangesOnlyTheExpiry() {
         Job processing = jobIn(PROCESSING);
 

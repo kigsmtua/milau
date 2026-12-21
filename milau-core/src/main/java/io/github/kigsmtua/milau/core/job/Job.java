@@ -20,7 +20,8 @@ import java.util.Optional;
  * @param descriptor what the job runs
  * @param version the storage version: {@code 0} for a job never stored, then one higher on every
  *     write
- * @param attempt how many times the job has been claimed to run, counting from 0
+ * @param attempt how many times the job has been claimed to run, counting from 0; a
+ *     {@linkplain #release released} claim is not counted
  * @param history every state the job has been in, oldest first; the last entry is the current state
  * @param lease the worker's lease while the job is {@link JobState#PROCESSING}, otherwise {@code null}
  */
@@ -29,7 +30,12 @@ public record Job(
 
     static final String REASON_CREATED = "created";
     static final String REASON_DUE = "scheduled time reached";
-    static final String REASON_LEASE_EXPIRED = "lease expired";
+
+    /**
+     * How a job whose lease expired is explained when it moves back to ENQUEUED: the whole reason
+     * when a claim retakes it, the start of the reason when a server's recovery does.
+     */
+    public static final String REASON_LEASE_EXPIRED = "lease expired";
 
     /** Checks that the history is a legal path through the state machine and the lease fits it. */
     public Job {
@@ -219,6 +225,25 @@ public record Job(
      */
     public Job enqueue(Instant at, String reason) {
         return moveTo(new StateChange.Enqueued(at, reason), attempt, null);
+    }
+
+    /**
+     * Gives up a {@link JobState#PROCESSING} job without counting its attempt: it moves to
+     * {@link JobState#ENQUEUED}, drops its lease and takes back the attempt its claim counted, so the
+     * next claim starts the same attempt again. This is how a server that stops a job it was
+     * running, because the server shuts down, hands the job back.
+     *
+     * @param at the time of the move
+     * @param reason why the job is released
+     * @return the enqueued job, at one attempt less
+     * @throws IllegalStateException if the job is not PROCESSING
+     */
+    public Job release(Instant at, String reason) {
+        if (lease == null) {
+            throw new IllegalStateException(
+                    "job " + id() + " holds no lease to release; its state is " + state());
+        }
+        return moveTo(new StateChange.Enqueued(at, reason), attempt - 1, null);
     }
 
     /**
