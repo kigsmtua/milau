@@ -337,6 +337,38 @@ class BackgroundJobServerTest {
     }
 
     @Test
+    void aCloseDuringAnotherThreadsCloseReturnsOnlyOnceThatShutdownIsComplete() throws Exception {
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        BackgroundJobServer server = start(server(storage, (Work request, JobContext context) -> {
+            started.countDown();
+            finish.await();
+        }));
+        JobId id = client.enqueue(Work.quick("finish-later"));
+        assertThat(started.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+        var seenOnReturn = new ConcurrentLinkedQueue<String>();
+        Runnable closer = () -> {
+            server.close();
+            seenOnReturn.add(storage.find(id).orElseThrow().state() + " servers=" + storage.findServers().size());
+        };
+        Thread first = Thread.ofVirtual().start(closer);
+        Thread second = Thread.ofVirtual().start(closer);
+        await(() -> isBlockedOrDone(first) && isBlockedOrDone(second));
+        finish.countDown();
+        first.join(TIMEOUT);
+        second.join(TIMEOUT);
+
+        assertThat(seenOnReturn).containsExactly("SUCCEEDED servers=0", "SUCCEEDED servers=0");
+    }
+
+    private static boolean isBlockedOrDone(Thread thread) {
+        Thread.State state = thread.getState();
+        return state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING
+                || state == Thread.State.TERMINATED;
+    }
+
+    @Test
     void closeInterruptsJobsStillRunningAfterTheTimeoutAndReleasesTheirLeases() throws Exception {
         var started = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);

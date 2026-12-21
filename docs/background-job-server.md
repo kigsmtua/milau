@@ -96,7 +96,7 @@ Every `heartbeatInterval`, each server:
 - records a heartbeat in storage (`JobStorage.heartbeat`), which announces its id, name, queues and worker count;
 - tries to take or keep the master lease (`JobStorage.acquireMaster`). At most one server holds a valid master lease at any time. A master that stops is replaced once its lease (`serverTimeout`) expires, or at once if it shut down cleanly.
 
-When it starts, every server registers the recurring jobs its handlers declare with `@Recurring`, and those added with `Builder.recurringJobs` (`RecurringJobStorage.saveRecurringJob`). If storage is unreachable, it keeps trying while it runs. A server that declares recurring jobs needs a storage that implements `RecurringJobStorage`, and no two of its recurring jobs may share an id.
+When it starts, every server registers the recurring jobs its handlers declare with `@Recurring`, and those added with `Builder.recurringJobs`, or with `addRecurringJobs` before `start` (`RecurringJobStorage.saveRecurringJob`). If storage is unreachable, it keeps trying while it runs. A server that declares recurring jobs needs a storage that implements `RecurringJobStorage`, and no two of its recurring jobs may share an id.
 
 The master then runs maintenance:
 
@@ -113,6 +113,8 @@ The master then runs maintenance:
 2. waits up to `shutdownTimeout` for the running jobs to finish, still renewing their leases;
 3. interrupts the jobs that are still running. If a handler stops, the job is released (`JobStorage.release`): it goes back to ENQUEUED (`server … shut down`) without using up an attempt, so another server picks it up at once. If it ignores the interrupt for 5 more seconds, its lease is left to expire;
 4. gives up the master lease and removes the server from the registry.
+
+A `close()` called while another thread is closing the server waits until that shutdown is complete, so storage closed after it never closes under a running shutdown. On a server already closed, or never started, `close()` returns at once.
 
 ## Modern Java
 

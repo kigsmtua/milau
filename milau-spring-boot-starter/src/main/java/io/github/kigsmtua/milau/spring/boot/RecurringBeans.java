@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.util.ClassUtils;
@@ -21,6 +22,11 @@ import org.springframework.util.ReflectionUtils;
  * Finds the recurring jobs that beans declare with {@link Recurring} and that a
  * {@link JobHandlerRegistry} cannot see by itself: methods of beans, and handler beans whose runtime
  * class is a proxy (with {@code @Transactional}, for example) of the annotated class.
+ *
+ * <p>It runs once every singleton exists and reads the runtime class of each singleton, so a bean
+ * whose factory method declares an interface or a superclass is scanned by its own class, whenever it
+ * was created. A bean not created yet, lazy or of another scope, is scanned by the type its
+ * definition predicts.
  */
 final class RecurringBeans {
 
@@ -59,7 +65,7 @@ final class RecurringBeans {
             if (beanFactory.getBeanDefinition(name).isAbstract()) {
                 continue;
             }
-            Class<?> type = beanFactory.getType(name, false);
+            Class<?> type = targetType(beanFactory, name);
             if (type == null) {
                 continue;
             }
@@ -79,5 +85,13 @@ final class RecurringBeans {
                 definition.ifPresent(definitions::add);
             }
         }
+    }
+
+    private static Class<?> targetType(ConfigurableListableBeanFactory beanFactory, String name) {
+        Object singleton = beanFactory.getSingleton(name);
+        if (singleton != null && !(singleton instanceof FactoryBean<?>)) {
+            return singleton.getClass();
+        }
+        return beanFactory.getType(name, false);
     }
 }

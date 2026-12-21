@@ -27,7 +27,9 @@ import io.github.kigsmtua.milau.spring.boot.TestBeans.GreetHandler;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Mailer;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.NotAHandler;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.RecurringWithParameter;
+import io.github.kigsmtua.milau.spring.boot.TestBeans.ReportService;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Reports;
+import io.github.kigsmtua.milau.spring.boot.TestBeans.ReportsImpl;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.Tick;
 import io.github.kigsmtua.milau.spring.boot.TestBeans.TickHandler;
 import io.github.kigsmtua.milau.storage.postgres.PostgresJobStorage;
@@ -42,11 +44,15 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.support.DefaultLifecycleProcessor;
 
 class MilauAutoConfigurationTest {
 
@@ -129,6 +135,32 @@ class MilauAutoConfigurationTest {
             recurring.trigger("test.reports.rebuild");
             await(() -> context.getBean(Reports.class).rebuilds.get() == 1);
         });
+    }
+
+    @Test
+    void findsARecurringMethodOfABeanDeclaredByAnInterfaceCreatedBeforeTheServer() {
+        runner.withUserConfiguration(ReportServiceConfig.class).run(context -> {
+            assertThat(context.getBean(ReportServiceConfig.class).serverExisted).isFalse();
+            assertRecurringReportServiceRuns(context);
+        });
+    }
+
+    @Test
+    void findsARecurringMethodOfABeanDeclaredByAnInterfaceCreatedAfterTheServer() {
+        runner.withUserConfiguration(LateReportServiceConfig.class).run(context -> {
+            assertThat(context.getBean(LateReportServiceConfig.class).serverExisted).isTrue();
+            assertRecurringReportServiceRuns(context);
+        });
+    }
+
+    private void assertRecurringReportServiceRuns(ApplicationContext context) {
+        RecurringJobClient recurring = context.getBean(RecurringJobClient.class);
+        RecurringJob rebuild = recurring.find("test.reports-impl.rebuild").orElseThrow();
+        assertThat(rebuild.definition().name()).isEqualTo("TestBeans$ReportsImpl.rebuild");
+
+        recurring.trigger("test.reports-impl.rebuild");
+        ReportsImpl bean = (ReportsImpl) context.getBean(ReportService.class);
+        await(() -> bean.rebuilds.get() == 1);
     }
 
     @Test
@@ -244,6 +276,20 @@ class MilauAutoConfigurationTest {
     }
 
     @Test
+    void whenTheShutdownPhaseTimesOutDestroyingTheServerWaitsForItsShutdown() {
+        var storage = new AtomicReference<JobStorage>();
+        var id = new AtomicReference<JobId>();
+        runner.withUserConfiguration(SlowConfig.class, ShortShutdownPhaseConfig.class).run(context -> {
+            storage.set(context.getBean(JobStorage.class));
+            id.set(context.getBean(JobClient.class).enqueue(new Greet("slow")));
+            assertThat(context.getBean(SlowConfig.class).started.await(20, TimeUnit.SECONDS)).isTrue();
+        });
+
+        assertThat(storage.get().find(id.get())).map(Job::state).contains(JobState.SUCCEEDED);
+        assertThat(storage.get().findServers()).isEmpty();
+    }
+
+    @Test
     void aStorageTypeWhoseModuleIsMissingFailsStartup() {
         runner.withClassLoader(new FilteredClassLoader(PostgresJobStorage.class))
                 .withPropertyValues("milau.storage.type=postgres")
@@ -318,6 +364,39 @@ class MilauAutoConfigurationTest {
         @Bean
         Reports reports() {
             return new Reports();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ReportServiceConfig {
+        volatile boolean serverExisted;
+
+        @Bean
+        ReportService reports(ConfigurableListableBeanFactory beanFactory) {
+            serverExisted = beanFactory.containsSingleton("milauBackgroundJobServer");
+            return new ReportsImpl();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class LateReportServiceConfig {
+        volatile boolean serverExisted;
+
+        @Bean
+        @DependsOn("milauBackgroundJobServer")
+        ReportService reports(ConfigurableListableBeanFactory beanFactory) {
+            serverExisted = beanFactory.containsSingleton("milauBackgroundJobServer");
+            return new ReportsImpl();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ShortShutdownPhaseConfig {
+        @Bean
+        DefaultLifecycleProcessor lifecycleProcessor() {
+            var processor = new DefaultLifecycleProcessor();
+            processor.setTimeoutPerShutdownPhase(50);
+            return processor;
         }
     }
 
@@ -398,7 +477,7 @@ class MilauAutoConfigurationTest {
         JobHandler<Greet> slowGreeter() {
             return (request, context) -> {
                 started.countDown();
-                Thread.sleep(500);
+                Thread.sleep(1000);
             };
         }
     }

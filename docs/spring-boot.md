@@ -78,7 +78,7 @@ Every bean backs off when the application defines its own of the same type.
   }
   ```
 
-  The starter scans every bean's class, including proxied ones, and the server registers the recurring jobs when it starts. Registering is idempotent, so every instance does it. An invalid annotation fails startup, and so does `@Recurring` on a class that is not a `JobHandler`. Removing an annotation does not delete its recurring job: delete it with `RecurringJobClient.delete`. A bean proxied through its interfaces (a JDK proxy), not its class, hides its methods' annotations. Spring Boot proxies classes by default.
+  Once every singleton exists, the starter scans each bean's runtime class, including proxied ones, so a `@Bean` method that declares an interface is scanned by the class it returns. A lazy or non-singleton bean not created yet is scanned by its declared type. The server registers the recurring jobs when it starts. Registering is idempotent, so every instance does it. An invalid annotation fails startup, and so does `@Recurring` on a class that is not a `JobHandler`. Removing an annotation does not delete its recurring job: delete it with `RecurringJobClient.delete`. A bean proxied through its interfaces (a JDK proxy), not its class, hides its methods' annotations. Spring Boot proxies classes by default.
 
 ## The background job server
 

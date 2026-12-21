@@ -1,13 +1,17 @@
 package io.github.kigsmtua.milau.spring.boot;
 
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
+import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.springframework.context.SmartLifecycle;
 
 /**
  * Ties the background job server to the application context: it starts once every bean is ready,
  * so jobs never run against a half-built context, and stops when the context closes, before any bean
- * is destroyed.
+ * is destroyed. Before starting the server it gives it the recurring jobs the beans declare, which
+ * can be found only once every singleton exists.
  *
  * <p>Stopping is the server's graceful shutdown: it stops claiming, lets running jobs finish for up
  * to {@code milau.background-job-server.shutdown-timeout}, then interrupts the rest and hands them
@@ -22,14 +26,17 @@ final class MilauServerLifecycle implements SmartLifecycle {
     static final int PHASE = SmartLifecycle.DEFAULT_PHASE - 1024;
 
     private final BackgroundJobServer server;
+    private final Supplier<List<RecurringJobDefinition>> recurringJobs;
     private volatile boolean running;
 
-    MilauServerLifecycle(BackgroundJobServer server) {
+    MilauServerLifecycle(BackgroundJobServer server, Supplier<List<RecurringJobDefinition>> recurringJobs) {
         this.server = Objects.requireNonNull(server, "server");
+        this.recurringJobs = Objects.requireNonNull(recurringJobs, "recurringJobs");
     }
 
     @Override
     public void start() {
+        server.addRecurringJobs(recurringJobs.get());
         server.start();
         running = true;
     }

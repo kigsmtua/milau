@@ -61,6 +61,20 @@ final class TestBeans {
         }
     }
 
+    /** A service type a factory method can declare instead of its implementation's class. */
+    public interface ReportService {
+    }
+
+    /** An implementation whose recurring method its declared type does not show. */
+    public static class ReportsImpl implements ReportService {
+        final AtomicInteger rebuilds = new AtomicInteger();
+
+        @Recurring(id = "test.reports-impl.rebuild", interval = "PT1H")
+        public void rebuild() {
+            rebuilds.incrementAndGet();
+        }
+    }
+
     /** {@link Recurring} on a class that is not a handler: a mistake. */
     @Recurring(id = "test.not-a-handler", interval = "PT1H")
     public static class NotAHandler {

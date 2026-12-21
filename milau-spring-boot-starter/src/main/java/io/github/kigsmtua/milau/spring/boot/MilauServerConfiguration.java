@@ -28,13 +28,12 @@ class MilauServerConfiguration {
     @Bean(destroyMethod = "close")
     BackgroundJobServer milauBackgroundJobServer(JobStorage storage, JobHandlerRegistry handlers,
             JobActivator jobActivator, JsonMapper jsonMapper, ObjectProvider<JobFilter> filters,
-            ConfigurableListableBeanFactory beanFactory, MilauProperties properties) {
+            MilauProperties properties) {
         MilauProperties.Server settings = properties.getBackgroundJobServer();
         BackgroundJobServer.Builder builder = BackgroundJobServer.builder(storage, handlers)
                 .queues(settings.getQueues())
                 .jobActivator(jobActivator)
-                .jsonMapper(jsonMapper)
-                .recurringJobs(RecurringBeans.find(beanFactory, handlers, jsonMapper));
+                .jsonMapper(jsonMapper);
         set(settings.getName(), builder::name);
         set(settings.getWorkerCount(), builder::workerCount);
         set(settings.getPollInterval(), builder::pollInterval);
@@ -61,8 +60,10 @@ class MilauServerConfiguration {
     }
 
     @Bean
-    MilauServerLifecycle milauServerLifecycle(BackgroundJobServer milauBackgroundJobServer) {
-        return new MilauServerLifecycle(milauBackgroundJobServer);
+    MilauServerLifecycle milauServerLifecycle(BackgroundJobServer milauBackgroundJobServer,
+            JobHandlerRegistry handlers, JsonMapper jsonMapper, ConfigurableListableBeanFactory beanFactory) {
+        return new MilauServerLifecycle(milauBackgroundJobServer,
+                () -> RecurringBeans.find(beanFactory, handlers, jsonMapper));
     }
 
     private static <T> void set(T value, Consumer<T> setter) {
