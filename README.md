@@ -5,7 +5,7 @@
 
 ## Milau 1.0 (in progress)
 
-Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, the storage SPI and an in-memory provider. Nothing runs jobs yet: the background job server and the PostgreSQL provider come next, and the other modules are still placeholders.
+Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, the storage SPI and an in-memory provider, and `milau-storage-postgres` keeps jobs in PostgreSQL. Nothing runs jobs yet: the background job server comes next, and the other modules are still placeholders.
 
 ```java
 @JobType("email.send-welcome")
@@ -22,7 +22,7 @@ JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWel
 - **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
 - **Java 25 or later.** The modules compile for Java 25, the latest LTS, and CI tests them on Java 25 and on the newest GA JDK.
 - **Modules:** `milau-core`, `milau-storage-postgres`, `milau-storage-redis`, `milau-dashboard`, `milau-spring-boot-starter` and `milau-test-fixtures`.
-- **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second.
+- **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second. The [PostgreSQL provider](docs/storage-postgres.md) supports PostgreSQL 16 or later, applies its own schema migrations, claims with `FOR UPDATE SKIP LOCKED`, and can create jobs inside your own database transaction.
 - **Coordinates:** a single `milauGroup` Gradle property sets the groupId, with lowercase artifactIds. `io.github.kigsmtua` is a placeholder until the organisation domain is decided, so nothing is published to Maven Central yet.
 - **License:** Apache-2.0.
 
