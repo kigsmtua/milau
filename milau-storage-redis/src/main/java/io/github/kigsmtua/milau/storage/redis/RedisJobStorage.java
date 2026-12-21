@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -45,9 +46,13 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.Connection;
 import redis.clients.jedis.RedisClient;
+import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.RedisSentinelClient;
 import redis.clients.jedis.UnifiedJedis;
 import redis.clients.jedis.exceptions.JedisException;
+import redis.clients.jedis.util.Pool;
 
 /**
  * A {@link JobStorage} and {@link RecurringJobStorage} that keeps jobs and recurring jobs in Redis 7
@@ -85,8 +90,8 @@ import redis.clients.jedis.exceptions.JedisException;
  * <p>Give the client's connection pool a finite {@code maxWait}. With the default, which waits
  * forever, a virtual thread that wants a connection while another is being opened busy-spins in
  * Apache Commons Pool instead of parking, and enough of them occupy every carrier thread, so the
- * threads opening connections never run again. {@link Builder#build()} logs a warning when a
- * {@code RedisClient}'s pool waits forever.
+ * threads opening connections never run again. {@link Builder#build()} logs a warning when a pool
+ * of a {@code RedisClient}, {@code RedisSentinelClient} or {@code RedisClusterClient} waits forever.
  */
 public final class RedisJobStorage implements RecurringJobStorage {
 
@@ -775,13 +780,20 @@ public final class RedisJobStorage implements RecurringJobStorage {
         }
 
         /**
-         * Warns of a {@code RedisClient} whose pool waits forever for a connection (a negative
-         * {@code maxWait}, the default): its waiting threads busy-spin rather than park, which can
-         * starve every virtual-thread carrier.
+         * Warns of a {@code RedisClient}, {@code RedisSentinelClient} or {@code RedisClusterClient}
+         * with a pool that waits forever for a connection (a negative {@code maxWait}, the default):
+         * its waiting threads busy-spin rather than park, which can starve every virtual-thread
+         * carrier.
          */
         static Optional<String> unboundedPoolWait(UnifiedJedis redis) {
-            if (redis instanceof RedisClient client && client.getPool().getMaxWaitDuration().isNegative()) {
-                return Optional.of("The Redis client's connection pool waits forever for a connection (maxWait "
+            Collection<? extends Pool<Connection>> pools = switch (redis) {
+                case RedisClient client -> List.of(client.getPool());
+                case RedisSentinelClient client -> client.getPrimaryNodesConnectionMap().values();
+                case RedisClusterClient client -> client.getClusterNodes().values();
+                default -> List.of();
+            };
+            if (pools.stream().anyMatch(pool -> pool.getMaxWaitDuration().isNegative())) {
+                return Optional.of("A connection pool of the Redis client waits forever for a connection (maxWait "
                         + "unset): Apache Commons Pool then busy-spins a waiting thread instead of parking it, "
                         + "and on virtual threads the spinners can take every carrier thread so no connection "
                         + "is ever opened. Give the pool a finite maxWait, as with ConnectionPoolConfig"

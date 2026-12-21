@@ -24,7 +24,7 @@ The module depends on `milau-core` and [Jedis](https://github.com/redis/jedis). 
 
 Jedis's pool is Apache Commons Pool, whose `maxWait` defaults to waiting forever. With that default, a thread that wants a connection while another thread is opening one busy-spins instead of parking. Milau runs storage calls on virtual threads, and the spinning threads can occupy every carrier thread, so the threads opening connections never run again and the whole node stalls. This shows on machines with few CPUs and more workers than pool connections. Set a finite `maxWait`, as above: a call that cannot get a connection in time then fails with a `JobStorageException` instead of hanging.
 
-`build()` logs a warning when it is given a `RedisClient` whose pool waits forever.
+`build()` logs a warning when it is given a `RedisClient`, `RedisSentinelClient` or `RedisClusterClient` with a pool that waits forever. Give the Sentinel and Cluster clients' `poolConfig` a finite `maxWait` too.
 
 ## Durability: configure Redis for it
 

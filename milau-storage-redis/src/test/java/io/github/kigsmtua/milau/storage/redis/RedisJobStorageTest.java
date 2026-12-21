@@ -26,11 +26,19 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
 import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.RedisClient;
+import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.RedisSentinelClient;
 
 /** What the Redis provider does beyond the conformance suite. */
 class RedisJobStorageTest {
@@ -93,6 +101,74 @@ class RedisJobStorageTest {
                 assertThat(RedisJobStorage.Builder.unboundedPoolWait(waitsForever)).hasValueSatisfying(
                         warning -> assertThat(warning).contains("maxWait"));
             }
+        }
+
+        @Test
+        void warnsOfASentinelPoolThatWaitsForeverForAConnection() {
+            try (var redis = redisContainer("redis-server --port 6379 --protected-mode no --daemonize yes"
+                            + " && printf 'protected-mode no\\nsentinel monitor primary 127.0.0.1 6379 1\\n'"
+                            + " > /tmp/sentinel.conf && exec redis-sentinel /tmp/sentinel.conf --port 26379",
+                    ".*\\+monitor master primary.*", 6379, 26379)) {
+                redis.start();
+                var sentinels = Set.of(new HostAndPort(redis.getHost(), redis.getMappedPort(26379)));
+                try (RedisSentinelClient waitsForever = RedisSentinelClient.builder()
+                                .masterName("primary")
+                                .sentinels(sentinels)
+                                .clientConfig(mappedPrimary(redis))
+                                .build();
+                        RedisSentinelClient finite = RedisSentinelClient.builder()
+                                .masterName("primary")
+                                .sentinels(sentinels)
+                                .clientConfig(mappedPrimary(redis))
+                                .poolConfig(RedisTestServer.pool(2))
+                                .build()) {
+                    assertThat(RedisJobStorage.Builder.unboundedPoolWait(waitsForever)).hasValueSatisfying(
+                            warning -> assertThat(warning).contains("maxWait"));
+                    assertThat(RedisJobStorage.Builder.unboundedPoolWait(finite)).as("finite maxWait").isEmpty();
+                }
+            }
+        }
+
+        @Test
+        void warnsOfAClusterPoolThatWaitsForeverForAConnection() {
+            try (var redis = redisContainer("redis-server --port 6379 --protected-mode no --daemonize yes"
+                            + " --cluster-enabled yes --cluster-announce-ip 127.0.0.1"
+                            + " && until redis-cli cluster addslotsrange 0 16383; do sleep 0.1; done"
+                            + " && echo cluster-ready && exec tail -f /dev/null",
+                    ".*cluster-ready.*", 6379)) {
+                redis.start();
+                var nodes = Set.of(new HostAndPort(redis.getHost(), redis.getMappedPort(6379)));
+                try (RedisClusterClient waitsForever = RedisClusterClient.builder()
+                                .nodes(nodes)
+                                .clientConfig(mappedPrimary(redis))
+                                .build();
+                        RedisClusterClient finite = RedisClusterClient.builder()
+                                .nodes(nodes)
+                                .clientConfig(mappedPrimary(redis))
+                                .poolConfig(RedisTestServer.pool(2))
+                                .build()) {
+                    assertThat(waitsForever.getClusterNodes()).isNotEmpty();
+                    assertThat(RedisJobStorage.Builder.unboundedPoolWait(waitsForever)).hasValueSatisfying(
+                            warning -> assertThat(warning).contains("maxWait"));
+                    assertThat(RedisJobStorage.Builder.unboundedPoolWait(finite)).as("finite maxWait").isEmpty();
+                }
+            }
+        }
+
+        private static GenericContainer<?> redisContainer(String script, String readyLog, Integer... ports) {
+            return new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                    .withCommand("sh", "-c", script)
+                    .withExposedPorts(ports)
+                    .waitingFor(Wait.forLogMessage(readyLog, 1));
+        }
+
+        /** Reaches the primary the container announces as 127.0.0.1:6379 through its mapped port. */
+        private static JedisClientConfig mappedPrimary(GenericContainer<?> redis) {
+            var announced = new HostAndPort("127.0.0.1", 6379);
+            var mapped = new HostAndPort(redis.getHost(), redis.getMappedPort(6379));
+            return DefaultJedisClientConfig.builder()
+                    .hostAndPortMapper(node -> node.equals(announced) ? mapped : node)
+                    .build();
         }
 
         @Test
