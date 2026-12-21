@@ -2,7 +2,7 @@ plugins {
     id("milau.java-library")
 }
 
-description = "Milau test fixtures: the storage conformance suite every storage provider extends."
+description = "Milau test fixtures: the storage conformance suite every storage provider extends, and helpers for chaos-testing job servers."
 
 dependencies {
     api(project(":milau-core"))

@@ -2,7 +2,7 @@ plugins {
     id("milau.java-library")
 }
 
-description = "Milau core: job model, client API, storage SPI and the in-memory provider."
+description = "Milau core: job model, client API, storage SPI, the in-memory provider and the background job server."
 
 dependencies {
     api(libs.slf4j.api)

@@ -84,8 +84,10 @@ class PostgresJobStorageTest {
             storage(schema);
 
             assertThat(appliedMigrations(schema)).containsExactly(
-                    Map.entry(1, SchemaMigrations.MIGRATIONS.getFirst().checksum()));
-            assertThat(tables(schema)).containsExactlyInAnyOrder("milau_jobs", "milau_schema_migrations");
+                    Map.entry(1, SchemaMigrations.MIGRATIONS.get(0).checksum()),
+                    Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()));
+            assertThat(tables(schema)).containsExactlyInAnyOrder(
+                    "milau_jobs", "milau_servers", "milau_master", "milau_schema_migrations");
         }
 
         @Test
@@ -171,7 +173,7 @@ class PostgresJobStorageTest {
         }
 
         @Test
-        void theClaimAndStateQueriesCanUseTheirIndexes() throws SQLException {
+        void everyQueryCanUseItsIndex() throws SQLException {
             String schema = newSchema();
             storage(schema);
             try (Connection connection = dataSource.getConnection()) {
@@ -185,6 +187,12 @@ class PostgresJobStorageTest {
                     assertThat(plan(statement, "select * from " + schema + ".milau_jobs "
                             + "where state = 'FAILED' order by id limit 10 offset 20"))
                             .contains("milau_jobs_state_idx");
+                    assertThat(plan(statement, "select * from " + schema + ".milau_jobs "
+                            + "where lease_expires_at <= now() order by lease_expires_at, id limit 10"))
+                            .contains("milau_jobs_lease_idx");
+                    assertThat(plan(statement, "select id from " + schema + ".milau_jobs "
+                            + "where state = 'SUCCEEDED' and updated_at <= now() order by updated_at limit 10"))
+                            .contains("milau_jobs_retention_idx");
                 } finally {
                     connection.rollback();
                 }

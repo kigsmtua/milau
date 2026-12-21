@@ -33,7 +33,7 @@ Why each move exists:
 - **SUCCEEDED / FAILED / DELETED → SCHEDULED or ENQUEUED** runs a job again, for example from a dashboard.
 - **→ DELETED from any other state.** Deleting a `PROCESSING` job releases its lease. The worker's next write then fails with a version conflict, which tells it the job was taken away.
 
-Nothing moves *out of* `DELETED` except a restore to `SCHEDULED` or `ENQUEUED`. Removing deleted jobs for good is retention policy, which comes with the background job server.
+Nothing moves *out of* `DELETED` except a restore to `SCHEDULED` or `ENQUEUED`. Removing jobs for good is retention, not a state move: storage's `purge` removes finished jobs, and the [background job server](background-job-server.md) uses it to delete `SUCCEEDED` jobs after a retention period.
 
 ## History
 
@@ -54,4 +54,4 @@ The last entry is the current state. History is never rewritten, and a job built
 
 - `attempt` counts claims: it goes up by one each time the job moves to `PROCESSING`, so a job retaken after its lease expired starts a new attempt.
 - A `PROCESSING` job holds a `Lease(owner, expiresAt)`, and only a `PROCESSING` job holds one. The lease is valid while the time is before `expiresAt`. From `expiresAt` on, the job can be claimed again. Renewing the lease (the worker's heartbeat) changes `expiresAt` without a state change.
-- `maxRetries` is the descriptor's retry limit. The decision to retry or fail belongs to the background job server; storage only applies the move it is given.
+- `maxRetries` is the descriptor's retry limit. The decision to retry or fail belongs to the [background job server](background-job-server.md); storage only applies the move it is given. A job runs at most `maxRetries + 1` times, attempts whose server crashed included.

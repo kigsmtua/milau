@@ -34,8 +34,25 @@ dependencies {
 // -Pmilau.testJavaVersion=N runs the tests on JDK N while still compiling for Java 25.
 val testJavaVersion = providers.gradleProperty("milau.testJavaVersion").map { it.toInt() }
 
+// Chaos tests kill servers and restart databases, so they take minutes. `test` leaves them out;
+// `chaosTest` runs only them, and is not part of `build`.
+val chaosTag = "chaos"
+
+val chaosTest = tasks.register<Test>("chaosTest") {
+    description = "Runs the chaos tests: servers killed mid-job, concurrent servers, storage restarts."
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    // Most modules have no chaos tests.
+    failOnNoDiscoveredTests = false
+    shouldRunAfter(tasks.named("test"))
+}
+
 tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
+    val chaos = name == chaosTest.name
+    useJUnitPlatform {
+        if (chaos) includeTags(chaosTag) else excludeTags(chaosTag)
+    }
     if (testJavaVersion.isPresent) {
         javaLauncher = javaToolchains.launcherFor {
             languageVersion = JavaLanguageVersion.of(testJavaVersion.get())

@@ -43,6 +43,16 @@ jobs:
           -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64,JAVA_HOME_${{ matrix.java }}_X64
           -Porg.gradle.java.installations.auto-download=false
 
+      # The chaos suites kill worker JVMs mid-job and restart PostgreSQL. They take minutes, so
+      # they run once, on the minimum JDK.
+      - name: Chaos tests
+        if: matrix.java == 25
+        run: >-
+          ./gradlew chaosTest
+          -Pmilau.testJavaVersion=${{ matrix.java }}
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64,JAVA_HOME_${{ matrix.java }}_X64
+          -Porg.gradle.java.installations.auto-download=false
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7

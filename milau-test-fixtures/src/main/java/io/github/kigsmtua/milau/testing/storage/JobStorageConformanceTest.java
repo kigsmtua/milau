@@ -23,6 +23,8 @@ import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.JobVersionConflictException;
 import io.github.kigsmtua.milau.core.storage.Page;
 import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.ServerInfo;
+import io.github.kigsmtua.milau.core.storage.ServerStatus;
 import io.github.kigsmtua.milau.testing.MutableClock;
 import io.github.kigsmtua.milau.testing.TestJobs;
 import java.time.Clock;
@@ -793,7 +795,201 @@ public abstract class JobStorageConformanceTest {
         }
     }
 
+    // ---------------------------------------------------------------- expired leases
+
+    /** Only PROCESSING jobs whose lease has expired are found, earliest expiry first. */
+    @Test
+    public void findExpiredLeasesReturnsOnlyJobsWhoseLeaseExpired() {
+        createEnqueued(4);
+        Job first = claimOne("worker-1");
+        clock.advance(Duration.ofSeconds(1));
+        Job second = claimOne("worker-2");
+        Job renewed = claimOne("worker-3");
+        clock.advance(Duration.ofSeconds(10));
+        storage.renewLease(renewed, LEASE);
+
+        clock.set(first.lease().expiresAt().minusMillis(1));
+        assertThat(storage.findExpiredLeases(10)).isEmpty();
+
+        clock.set(second.lease().expiresAt());
+        assertThat(ids(storage.findExpiredLeases(10))).containsExactly(first.id(), second.id());
+        assertThat(storage.findExpiredLeases(10)).first().isEqualTo(first);
+        assertThat(ids(storage.findExpiredLeases(1))).containsExactly(first.id());
+    }
+
+    /** A job whose lease expired is recovered by enqueuing it, which fences off the former holder. */
+    @Test
+    public void anExpiredLeaseIsRecoveredByEnqueuingTheJob() {
+        storage.create(TestJobs.enqueued(QUEUE, clock));
+        Job claimed = claimOne("worker-1");
+        clock.set(claimed.lease().expiresAt());
+        Job orphan = storage.findExpiredLeases(10).getFirst();
+
+        Job recovered = storage.enqueue(orphan, "lease expired");
+
+        assertThat(recovered.state()).isEqualTo(ENQUEUED);
+        assertThat(recovered.attempt()).isEqualTo(1);
+        assertThat(storage.findExpiredLeases(10)).isEmpty();
+        assertThatThrownBy(() -> storage.complete(claimed)).isInstanceOf(JobVersionConflictException.class);
+        assertThat(claimOne("worker-2").attempt()).isEqualTo(2);
+    }
+
+    // ---------------------------------------------------------------- purge
+
+    /** Purging removes, for good, only the jobs in the state that entered it long enough ago. */
+    @Test
+    public void purgeRemovesOnlyOldJobsInTheState() {
+        createEnqueued(3);
+        Job old = storage.complete(claimOne("worker-1"));
+        Job failed = storage.fail(claimOne("worker-1"), FAILURE);
+        clock.advance(Duration.ofSeconds(10));
+        Job recent = storage.complete(claimOne("worker-1"));
+        clock.advance(Duration.ofSeconds(50));
+
+        int purged = storage.purge(SUCCEEDED, Duration.ofSeconds(60), 100);
+
+        assertThat(purged).isEqualTo(1);
+        assertThat(storage.find(old.id())).isEmpty();
+        assertThat(storage.find(recent.id())).contains(recent);
+        assertThat(storage.find(failed.id())).contains(failed);
+        assertThat(storage.findByState(SUCCEEDED, PageRequest.first(10)).total()).isEqualTo(1);
+    }
+
+    /** Purging takes at most its limit, oldest first, and a zero age purges everything in the state. */
+    @Test
+    public void purgeTakesAtMostTheLimit() {
+        createEnqueued(3);
+        List<Job> deleted = new ArrayList<>();
+        for (Job job : storage.claim(claimRequest("worker-1", 3))) {
+            deleted.add(storage.delete(job, "test"));
+            clock.advance(Duration.ofSeconds(1));
+        }
+
+        assertThat(storage.purge(DELETED, Duration.ZERO, 2)).isEqualTo(2);
+        assertThat(storage.find(deleted.get(0).id())).isEmpty();
+        assertThat(storage.find(deleted.get(1).id())).isEmpty();
+        assertThat(storage.purge(DELETED, Duration.ZERO, 2)).isEqualTo(1);
+        assertThat(storage.purge(DELETED, Duration.ZERO, 2)).isZero();
+    }
+
+    /** Jobs that can still run are never purged. */
+    @Test
+    public void purgeRefusesStatesAJobCanStillRunFrom() {
+        storage.create(TestJobs.enqueued(QUEUE, clock));
+        for (JobState state : List.of(SCHEDULED, ENQUEUED, PROCESSING)) {
+            assertThatThrownBy(() -> storage.purge(state, Duration.ZERO, 10))
+                    .as(state.name())
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(storage.findByState(ENQUEUED, PageRequest.first(10)).total()).isEqualTo(1);
+    }
+
+    // ---------------------------------------------------------------- servers
+
+    /** A first heartbeat stores the server; later ones replace what it announced and move its last time. */
+    @Test
+    public void heartbeatStoresAServerAndRefreshesIt() {
+        ServerInfo announced = server("server-1", 4);
+
+        ServerStatus first = storage.heartbeat(announced);
+        clock.advance(Duration.ofSeconds(5));
+        ServerInfo changed = new ServerInfo("server-1", "renamed", List.of(QUEUE, "other"), 8);
+        ServerStatus second = storage.heartbeat(changed);
+
+        assertThat(first).isEqualTo(new ServerStatus(announced, START, START));
+        assertThat(second).isEqualTo(new ServerStatus(changed, START, START.plusSeconds(5)));
+        assertThat(storage.findServers()).containsExactly(second);
+    }
+
+    /** Servers are listed in the order storage first heard from them. */
+    @Test
+    public void findServersListsTheOldestFirst() {
+        storage.heartbeat(server("server-b", 1));
+        clock.advance(Duration.ofSeconds(1));
+        storage.heartbeat(server("server-a", 1));
+        clock.advance(Duration.ofSeconds(1));
+        storage.heartbeat(server("server-b", 1));
+
+        assertThat(storage.findServers()).extracting(ServerStatus::id).containsExactly("server-b", "server-a");
+    }
+
+    /** A server that shuts down is forgotten. */
+    @Test
+    public void removeServerForgetsTheServer() {
+        storage.heartbeat(server("server-1", 1));
+        storage.heartbeat(server("server-2", 1));
+
+        assertThat(storage.removeServer("server-1")).isTrue();
+        assertThat(storage.removeServer("server-1")).isFalse();
+        assertThat(storage.findServers()).extracting(ServerStatus::id).containsExactly("server-2");
+    }
+
+    /** Servers silent for the timeout are forgotten; the others stay. */
+    @Test
+    public void removeServersSilentForForgetsOnlySilentServers() {
+        storage.heartbeat(server("silent", 1));
+        storage.heartbeat(server("alive", 1));
+        clock.advance(Duration.ofSeconds(30));
+        storage.heartbeat(server("alive", 1));
+        clock.advance(Duration.ofSeconds(30));
+
+        assertThat(storage.removeServersSilentFor(Duration.ofSeconds(31))).isEqualTo(1);
+        assertThat(storage.findServers()).extracting(ServerStatus::id).containsExactly("alive");
+        assertThat(storage.removeServersSilentFor(Duration.ofSeconds(31))).isZero();
+    }
+
+    // ---------------------------------------------------------------- master lease
+
+    /** The first server to ask becomes master and keeps the lease until it expires. */
+    @Test
+    public void theMasterLeaseIsExclusiveUntilItExpires() {
+        Duration lease = Duration.ofSeconds(20);
+
+        assertThat(storage.acquireMaster("server-1", lease)).isTrue();
+        assertThat(storage.acquireMaster("server-2", lease)).isFalse();
+
+        clock.advance(Duration.ofSeconds(15));
+        assertThat(storage.acquireMaster("server-1", lease)).as("renewed by its holder").isTrue();
+        clock.advance(Duration.ofSeconds(15));
+        assertThat(storage.acquireMaster("server-2", lease)).as("still renewed").isFalse();
+
+        clock.advance(Duration.ofSeconds(5));
+        assertThat(storage.acquireMaster("server-2", lease)).as("expired, so taken over").isTrue();
+        assertThat(storage.acquireMaster("server-1", lease)).isFalse();
+    }
+
+    /** A master that gives up its lease lets another server take over at once. */
+    @Test
+    public void releasingTheMasterLeaseLetsAnotherServerTakeOver() {
+        Duration lease = Duration.ofSeconds(20);
+        storage.acquireMaster("server-1", lease);
+
+        storage.releaseMaster("server-2");
+        assertThat(storage.acquireMaster("server-2", lease)).as("only the holder can release").isFalse();
+
+        storage.releaseMaster("server-1");
+        assertThat(storage.acquireMaster("server-2", lease)).isTrue();
+    }
+
+    /** Of many servers asking at once, exactly one becomes master. */
+    @Test
+    public void concurrentServersElectExactlyOneMaster() {
+        Set<String> masters = ConcurrentHashMap.newKeySet();
+
+        runConcurrently(16, server -> {
+            if (storage.acquireMaster("server-" + server, Duration.ofSeconds(20))) {
+                masters.add("server-" + server);
+            }
+        });
+
+        assertThat(masters).hasSize(1);
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private static ServerInfo server(String id, int workerCount) {
+        return new ServerInfo(id, "test " + id, List.of(QUEUE), workerCount);
+    }
 
     /**
      * Makes a claim request on {@link #QUEUE} with the {@link #LEASE} duration.
