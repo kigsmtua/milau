@@ -9,6 +9,7 @@ import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import org.springframework.aop.support.AopUtils;
@@ -86,16 +87,35 @@ final class RecurringBeans {
             boolean jdkProxy = singleton != null && AopUtils.isJdkDynamicProxy(singleton);
             for (Method method : ReflectionUtils.getUniqueDeclaredMethods(userClass,
                     ReflectionUtils.USER_DECLARED_METHODS)) {
-                if (jdkProxy && !Modifier.isStatic(method.getModifiers())
-                        && method.isAnnotationPresent(Recurring.class)) {
-                    throw new IllegalStateException("@Recurring on " + userClass.getName() + "#" + method.getName()
-                            + " cannot be run: bean '" + name + "' is a JDK proxy of its interfaces, so the job "
-                            + "could not reach the bean through it. Proxy the bean's class instead "
-                            + "(spring.aop.proxy-target-class=true, Spring Boot's default), or put the method on "
-                            + "a bean that is not proxied through its interfaces.");
+                if (!Modifier.isStatic(method.getModifiers()) && method.isAnnotationPresent(Recurring.class)) {
+                    if (jdkProxy) {
+                        throw new IllegalStateException("@Recurring on " + userClass.getName() + "#"
+                                + method.getName() + " cannot be run: bean '" + name + "' is a JDK proxy of its "
+                                + "interfaces, so the job could not reach the bean through it. Proxy the bean's "
+                                + "class instead (spring.aop.proxy-target-class=true, Spring Boot's default), or "
+                                + "put the method on a bean that is not proxied through its interfaces.");
+                    }
+                    requireOneBean(beanFactory, userClass, method);
                 }
                 RecurringDeclarations.ofMethod(userClass, method, jsonMapper).ifPresent(definitions::add);
             }
+        }
+    }
+
+    /** A run resolves the bean by its class, which fails unless one bean, or a single primary one, has it. */
+    private static void requireOneBean(ConfigurableListableBeanFactory beanFactory, Class<?> owner, Method method) {
+        String[] names = beanFactory.getBeanNamesForType(owner, true, false);
+        if (names.length <= 1) {
+            return;
+        }
+        long primaries = Arrays.stream(names)
+                .filter(n -> beanFactory.containsBeanDefinition(n) && beanFactory.getBeanDefinition(n).isPrimary())
+                .count();
+        if (primaries != 1) {
+            throw new IllegalStateException("@Recurring on " + owner.getName() + "#" + method.getName()
+                    + " cannot be run: its runs resolve the bean by its class, and beans " + Arrays.toString(names)
+                    + " all have it with no single primary one. Mark one @Primary, or declare the recurring job "
+                    + "with RecurringJobClient or a JobHandler instead.");
         }
     }
 }

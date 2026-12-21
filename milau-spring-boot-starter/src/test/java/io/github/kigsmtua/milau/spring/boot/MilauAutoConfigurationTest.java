@@ -53,6 +53,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.support.DefaultLifecycleProcessor;
 
 class MilauAutoConfigurationTest {
@@ -187,6 +188,31 @@ class MilauAutoConfigurationTest {
                 .hasMessageContaining("@Recurring on " + ReportsImpl.class.getName() + "#rebuild cannot be run")
                 .hasMessageContaining("bean 'reports' is a JDK proxy")
                 .hasMessageContaining("spring.aop.proxy-target-class=true"));
+    }
+
+    @Test
+    void refusesARecurringMethodOfAClassDeclaredAsSeveralBeansWithNoPrimary() {
+        runner.withUserConfiguration(TwoReportsConfig.class).run(context -> assertThat(context)
+                .getFailure()
+                .rootCause()
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("@Recurring on " + Reports.class.getName() + "#rebuild cannot be run")
+                .hasMessageContaining("dailyReports")
+                .hasMessageContaining("weeklyReports")
+                .hasMessageContaining("Mark one @Primary"));
+    }
+
+    @Test
+    void runsARecurringMethodOfAClassDeclaredAsSeveralBeansOnThePrimaryOne() {
+        runner.withUserConfiguration(TwoReportsWithPrimaryConfig.class).run(context -> {
+            RecurringJobClient recurring = context.getBean(RecurringJobClient.class);
+            assertThat(recurring.find("test.reports.rebuild")).isPresent();
+
+            recurring.trigger("test.reports.rebuild");
+            Reports primary = context.getBean("dailyReports", Reports.class);
+            await(() -> primary.rebuilds.get() == 1);
+            assertThat(context.getBean("weeklyReports", Reports.class).rebuilds.get()).isZero();
+        });
     }
 
     @Test
@@ -389,6 +415,33 @@ class MilauAutoConfigurationTest {
     static class ReportsConfig {
         @Bean
         Reports reports() {
+            return new Reports();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoReportsConfig {
+        @Bean
+        Reports dailyReports() {
+            return new Reports();
+        }
+
+        @Bean
+        Reports weeklyReports() {
+            return new Reports();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoReportsWithPrimaryConfig {
+        @Bean
+        @Primary
+        Reports dailyReports() {
+            return new Reports();
+        }
+
+        @Bean
+        Reports weeklyReports() {
             return new Reports();
         }
     }
