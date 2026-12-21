@@ -40,7 +40,9 @@ final class RecurringBeans {
      * Returns the recurring jobs the beans declare that the server must be given.
      *
      * @throws IllegalArgumentException if an annotation is invalid
-     * @throws IllegalStateException if a bean class that is not a JobHandler carries {@link Recurring}
+     * @throws IllegalStateException if a bean class that is not a JobHandler carries {@link Recurring}, or
+     *     an instance recurring method cannot be run: its bean is a JDK proxy, or its class resolves to
+     *     several beans with none to prefer
      */
     static List<RecurringJobDefinition> find(ConfigurableListableBeanFactory beanFactory, JobHandlerRegistry handlers,
             JsonMapper jsonMapper) {
