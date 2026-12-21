@@ -3,7 +3,12 @@
 `milau-storage-redis` keeps jobs in Redis 7 or later. `RedisJobStorage` implements the [storage SPI](storage-spi.md), recurring jobs included, and passes the full conformance suite on Redis 7 and 8.
 
 ```java
-RedisClient redis = RedisClient.create("redis://localhost:6379"); // Jedis, with its connection pool
+var pool = new ConnectionPoolConfig();
+pool.setMaxWait(Duration.ofSeconds(5));   // never wait forever for a connection; see below
+RedisClient redis = RedisClient.builder() // Jedis, with its connection pool
+        .hostAndPort("localhost", 6379)
+        .poolConfig(pool)
+        .build();
 
 RedisJobStorage storage = RedisJobStorage.builder(redis)
         .keyPrefix("milau")       // default: milau
@@ -14,6 +19,12 @@ client.enqueue(new SendWelcomeEmail(42));
 ```
 
 The module depends on `milau-core` and [Jedis](https://github.com/redis/jedis). The builder takes any Jedis `UnifiedJedis`, normally a `RedisClient`. Size its connection pool for your servers' workers. The provider never closes the client.
+
+## Connection pool: give it a finite `maxWait`
+
+Jedis's pool is Apache Commons Pool, whose `maxWait` defaults to waiting forever. With that default, a thread that wants a connection while another thread is opening one busy-spins instead of parking. Milau runs storage calls on virtual threads, and the spinning threads can occupy every carrier thread, so the threads opening connections never run again and the whole node stalls. This shows on machines with few CPUs and more workers than pool connections. Set a finite `maxWait`, as above: a call that cannot get a connection in time then fails with a `JobStorageException` instead of hanging.
+
+`build()` logs a warning when it is given a `RedisClient` whose pool waits forever.
 
 ## Durability: configure Redis for it
 

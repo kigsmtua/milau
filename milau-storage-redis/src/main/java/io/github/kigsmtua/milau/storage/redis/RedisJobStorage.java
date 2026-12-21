@@ -45,6 +45,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.UnifiedJedis;
 import redis.clients.jedis.exceptions.JedisException;
 
@@ -80,6 +81,12 @@ import redis.clients.jedis.exceptions.JedisException;
  * <p>Redis keeps jobs only as durably as it is configured to: run it with the append-only file
  * enabled and {@code maxmemory-policy noeviction}. {@link Builder#build()} logs a warning when it
  * finds otherwise.
+ *
+ * <p>Give the client's connection pool a finite {@code maxWait}. With the default, which waits
+ * forever, a virtual thread that wants a connection while another is being opened busy-spins in
+ * Apache Commons Pool instead of parking, and enough of them occupy every carrier thread, so the
+ * threads opening connections never run again. {@link Builder#build()} logs a warning when a
+ * {@code RedisClient}'s pool waits forever.
  */
 public final class RedisJobStorage implements RecurringJobStorage {
 
@@ -724,8 +731,8 @@ public final class RedisJobStorage implements RecurringJobStorage {
         }
 
         /**
-         * Checks that Redis answers, logs a warning if its configuration puts jobs at risk, and
-         * creates the provider.
+         * Checks that Redis answers, logs a warning if its configuration puts jobs at risk or the
+         * client's connection pool waits forever for a connection, and creates the provider.
          *
          * @return the provider
          * @throws JobStorageException if Redis cannot be reached
@@ -737,6 +744,7 @@ public final class RedisJobStorage implements RecurringJobStorage {
                 throw new JobStorageException("cannot connect to Redis", e);
             }
             durabilityRisks(redis).forEach(LOG::warn);
+            unboundedPoolWait(redis).ifPresent(LOG::warn);
             return new RedisJobStorage(
                     redis, keyPrefix, clock, jsonMapper == null ? new JacksonJsonMapper() : jsonMapper);
         }
@@ -764,6 +772,22 @@ public final class RedisJobStorage implements RecurringJobStorage {
                         + "Redis with maxmemory-policy noeviction.");
             }
             return risks;
+        }
+
+        /**
+         * Warns of a {@code RedisClient} whose pool waits forever for a connection (a negative
+         * {@code maxWait}, the default): its waiting threads busy-spin rather than park, which can
+         * starve every virtual-thread carrier.
+         */
+        static Optional<String> unboundedPoolWait(UnifiedJedis redis) {
+            if (redis instanceof RedisClient client && client.getPool().getMaxWaitDuration().isNegative()) {
+                return Optional.of("The Redis client's connection pool waits forever for a connection (maxWait "
+                        + "unset): Apache Commons Pool then busy-spins a waiting thread instead of parking it, "
+                        + "and on virtual threads the spinners can take every carrier thread so no connection "
+                        + "is ever opened. Give the pool a finite maxWait, as with ConnectionPoolConfig"
+                        + ".setMaxWait(Duration.ofSeconds(5)).");
+            }
+            return Optional.empty();
         }
 
         private static String infoField(String info, String name) {

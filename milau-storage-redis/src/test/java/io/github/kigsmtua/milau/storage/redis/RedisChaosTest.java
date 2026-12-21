@@ -90,6 +90,7 @@ class RedisChaosTest {
                         .connectionTimeoutMillis(1000)
                         .socketTimeoutMillis(2000)
                         .build())
+                .poolConfig(RedisTestServer.pool(8))
                 .build()) {
             RedisJobStorage storage = RedisJobStorage.builder(client).keyPrefix(KEY_PREFIX).build();
             for (int i = 0; i < WORKERS; i++) {

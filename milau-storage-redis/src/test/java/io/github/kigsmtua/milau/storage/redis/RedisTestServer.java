@@ -1,5 +1,6 @@
 package io.github.kigsmtua.milau.storage.redis;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -57,13 +58,22 @@ final class RedisTestServer {
     /** Opens a new client with a pool of its own, for a test that simulates several nodes. */
     RedisClient newClient(int poolSize) {
         client();
+        return RedisClient.builder()
+                .hostAndPort(container.getHost(), container.getMappedPort(PORT))
+                .poolConfig(pool(poolSize))
+                .build();
+    }
+
+    /**
+     * A pool of the given size with a finite maxWait: a pool that waits forever busy-spins its
+     * waiting virtual threads, which can starve every carrier thread.
+     */
+    static ConnectionPoolConfig pool(int poolSize) {
         var pool = new ConnectionPoolConfig();
         pool.setMaxTotal(poolSize);
         pool.setMaxIdle(poolSize);
-        return RedisClient.builder()
-                .hostAndPort(container.getHost(), container.getMappedPort(PORT))
-                .poolConfig(pool)
-                .build();
+        pool.setMaxWait(Duration.ofSeconds(30));
+        return pool;
     }
 
     /** A key prefix no other test uses. */

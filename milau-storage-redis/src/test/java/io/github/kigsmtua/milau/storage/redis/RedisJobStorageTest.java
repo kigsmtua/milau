@@ -76,10 +76,22 @@ class RedisJobStorageTest {
             try (RedisClient unreachable = RedisClient.builder()
                     .hostAndPort("localhost", freePort())
                     .clientConfig(DefaultJedisClientConfig.builder().connectionTimeoutMillis(500).build())
+                    .poolConfig(RedisTestServer.pool(2))
                     .build()) {
                 assertThatThrownBy(() -> RedisJobStorage.builder(unreachable).build())
                         .isInstanceOf(JobStorageException.class)
                         .hasMessageContaining("cannot connect to Redis");
+            }
+        }
+
+        @Test
+        void warnsOfAPoolThatWaitsForeverForAConnection() {
+            assertThat(RedisJobStorage.Builder.unboundedPoolWait(SERVER.client())).as("finite maxWait").isEmpty();
+            try (RedisClient waitsForever = RedisClient.builder()
+                    .hostAndPort("localhost", RedisTestServer.PORT)
+                    .build()) {
+                assertThat(RedisJobStorage.Builder.unboundedPoolWait(waitsForever)).hasValueSatisfying(
+                        warning -> assertThat(warning).contains("maxWait"));
             }
         }
 
