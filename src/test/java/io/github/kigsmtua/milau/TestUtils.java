@@ -23,6 +23,9 @@
  */
 package io.github.kigsmtua.milau;
 
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.utility.DockerImageName;
+
 import redis.clients.jedis.Jedis;
 
 /**
@@ -30,6 +33,28 @@ import redis.clients.jedis.Jedis;
  * @author john.kiragu
  */
 public class TestUtils {
+
+    private static final int REDIS_PORT = 6379;
+
+    /**
+     * A throwaway Redis for the tests, so FLUSHALL never touches a real
+     * server. Started once and shared by every test class in the JVM.
+     */
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                    .withExposedPorts(REDIS_PORT);
+
+    static {
+        REDIS.start();
+    }
+
+    public static String redisHost() {
+        return REDIS.getHost();
+    }
+
+    public static int redisPort() {
+        return REDIS.getMappedPort(REDIS_PORT);
+    }
     
     public static Jedis getJedisConnection(Config config) {
         if (config == null) {

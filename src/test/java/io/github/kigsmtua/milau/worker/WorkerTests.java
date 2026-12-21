@@ -30,7 +30,8 @@ public class WorkerTests {
     
     @Before
     public  void setUp() {
-        Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+        Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
         this.client = new Client(config);
         this.jedis = TestUtils.getJedisConnection(config);
     }
@@ -51,7 +52,8 @@ public class WorkerTests {
             jopProperties, 86400000);
         
  
-        Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+        Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
         
         
         Worker worker = new Worker(config, queue);
@@ -72,7 +74,8 @@ public class WorkerTests {
         this.client.enqueue("test-queue",  TestActionNonAnnotated.class, 
             jopProperties, 0);
         
-        Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+        Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
         
       
         Worker worker = new Worker(config, queue);
@@ -102,7 +105,8 @@ public class WorkerTests {
 
        String  queueName = "test-queue";
        
-       Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+       Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
 
        Worker worker = new Worker(config, queueName);
        
@@ -140,7 +144,8 @@ public class WorkerTests {
       task.setTaskClassName(taskClassName);
       task.setJobProperties(jopProperties);
       
-      Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+      Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
       Worker worker = new Worker(config, "test-queue");
       
       Object jobInstance = worker.getTaskToExecute(task);  
@@ -161,7 +166,8 @@ public class WorkerTests {
         this.client.enqueue("test-queue",  TestActionNonAnnotated.class, 
             jopProperties, 0);
         
-        Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+        Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
         
       
         Worker worker = new Worker(config, queue);

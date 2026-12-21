@@ -30,7 +30,8 @@ public class ClientTest {
 
     @Before
     public  void setUp() {
-        Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
+        Config config = new Config.ConfigBuilder(
+                TestUtils.redisHost(), TestUtils.redisPort()).build();
         this.client = new Client(config);
         this.jedis = TestUtils.getJedisConnection(config);
     }
