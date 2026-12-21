@@ -1,0 +1,424 @@
+package io.github.kigsmtua.milau.dashboard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.job.JobFailure;
+import io.github.kigsmtua.milau.core.job.JobState;
+import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
+import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
+import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
+import io.github.kigsmtua.milau.core.storage.ClaimRequest;
+import io.github.kigsmtua.milau.core.storage.PageRequest;
+import io.github.kigsmtua.milau.core.storage.ServerInfo;
+import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
+import io.github.kigsmtua.milau.testing.TestJobs;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class MilauDashboardTest {
+
+    private final InMemoryJobStorage storage = new InMemoryJobStorage();
+    private final JacksonJsonMapper json = new JacksonJsonMapper();
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private MilauDashboard dashboard;
+
+    @AfterEach
+    void close() {
+        if (dashboard != null) {
+            dashboard.close();
+        }
+        http.close();
+    }
+
+    // ------------------------------------------------------------------ the UI
+
+    @Test
+    void servesTheSinglePageUiAndItsAssets() throws Exception {
+        start(MilauDashboard.builder(storage));
+
+        HttpResponse<String> index = get("");
+        assertThat(index.statusCode()).isEqualTo(200);
+        assertThat(index.headers().firstValue("Content-Type")).hasValue("text/html; charset=utf-8");
+        assertThat(index.headers().firstValue("Cache-Control")).hasValue("no-cache");
+        assertThat(index.headers().firstValue("Content-Security-Policy")).hasValueSatisfying(
+                csp -> assertThat(csp).contains("default-src 'self'", "frame-ancestors 'none'"));
+        assertThat(index.body()).contains("<div id=\"root\"></div>");
+
+        Matcher script = Pattern.compile("src=\"\\./(assets/[^\"]+\\.js)\"").matcher(index.body());
+        assertThat(script.find()).as("index.html loads a hashed script").isTrue();
+        HttpResponse<String> asset = get(script.group(1));
+        assertThat(asset.statusCode()).isEqualTo(200);
+        assertThat(asset.headers().firstValue("Content-Type")).hasValue("text/javascript; charset=utf-8");
+        assertThat(asset.headers().firstValue("Cache-Control")).hasValue("public, max-age=31536000, immutable");
+        assertThat(asset.body()).isNotEmpty();
+
+        String etag = asset.headers().firstValue("ETag").orElseThrow();
+        HttpResponse<String> revalidated = send(request(script.group(1)).header("If-None-Match", etag).GET());
+        assertThat(revalidated.statusCode()).isEqualTo(304);
+    }
+
+    @Test
+    void compressesTextAssetsForClientsThatAcceptGzip() throws Exception {
+        start(MilauDashboard.builder(storage));
+        Matcher script = Pattern.compile("src=\"\\./(assets/[^\"]+\\.js)\"").matcher(get("").body());
+        assertThat(script.find()).isTrue();
+
+        HttpResponse<byte[]> gzipped = http.send(request(script.group(1)).header("Accept-Encoding", "gzip").GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+
+        assertThat(gzipped.headers().firstValue("Content-Encoding")).hasValue("gzip");
+        assertThat(gzipped.headers().firstValue("Vary")).hasValue("Accept-Encoding");
+        assertThat(gzipped.body()).startsWith(0x1f, 0x8b);
+    }
+
+    @Test
+    void servesNothingOutsideTheUiFolder() throws Exception {
+        start(MilauDashboard.builder(storage));
+
+        for (String path : List.of("missing.js", "%2e%2e/MilauDashboard.class", "assets/..%2findex.html",
+                "..%5cindex.html", "io/github/kigsmtua/milau/dashboard/MilauDashboard.class")) {
+            assertThat(get(path).statusCode()).as(path).isEqualTo(404);
+        }
+        assertThat(send(request("").POST(HttpRequest.BodyPublishers.noBody())).statusCode()).isEqualTo(405);
+    }
+
+    // ------------------------------------------------------------------ the REST API
+
+    @Test
+    void answersTheOverviewAsJson() throws Exception {
+        storage.create(TestJobs.enqueued("default", Clock.systemUTC()));
+        start(MilauDashboard.builder(storage));
+
+        HttpResponse<String> response = get("api/v1/overview");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("application/json; charset=utf-8");
+        assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
+        Map<String, Object> overview = json(response);
+        assertThat(map(overview.get("jobs"))).containsEntry("ENQUEUED", 1).containsEntry("FAILED", 0);
+        assertThat(overview.get("servers")).isEqualTo(0);
+        assertThat(overview.get("recurringJobs")).isEqualTo(0);
+    }
+
+    @Test
+    void listsJobsByStateWithPaging() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            storage.create(TestJobs.enqueued("default", Clock.systemUTC()));
+        }
+        start(MilauDashboard.builder(storage));
+
+        Map<String, Object> page = json(get("api/v1/jobs?state=enqueued&offset=1&limit=1&order=oldest"));
+
+        assertThat(page.get("total")).isEqualTo(3);
+        assertThat(page.get("offset")).isEqualTo(1);
+        assertThat(page.get("order")).isEqualTo("oldest");
+        assertThat((List<?>) page.get("items")).hasSize(1);
+        assertThat(get("api/v1/jobs").statusCode()).isEqualTo(400);
+        assertThat(json(get("api/v1/jobs?state=nope")).get("error")).asString().contains("state must be one of");
+        assertThat(get("api/v1/jobs?state=FAILED&limit=x").statusCode()).isEqualTo(400);
+        assertThat(get("api/v1/jobs?state=FAILED&limit=5000").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void showsAJobAndRequeuesAndDeletesIt() throws Exception {
+        Job failed = failedJob();
+        start(MilauDashboard.builder(storage));
+        String path = "api/v1/jobs/" + failed.id();
+
+        Map<String, Object> detail = json(get(path));
+        assertThat(map(detail.get("job")).get("state")).isEqualTo("FAILED");
+        assertThat((List<?>) detail.get("history")).hasSize(3);
+
+        HttpResponse<String> withoutHeader = send(request(path + "/requeue").POST(HttpRequest.BodyPublishers.noBody()));
+        assertThat(withoutHeader.statusCode()).isEqualTo(403);
+        assertThat(storage.find(failed.id()).orElseThrow().state()).isEqualTo(JobState.FAILED);
+
+        HttpResponse<String> requeued = post(path + "/requeue", "");
+        assertThat(requeued.statusCode()).isEqualTo(200);
+        assertThat(map(json(requeued).get("job")).get("state")).isEqualTo("ENQUEUED");
+
+        HttpResponse<String> deleted = send(request(path).header(DashboardHandler.CSRF_HEADER, "1").DELETE());
+        assertThat(deleted.statusCode()).isEqualTo(200);
+        assertThat(storage.find(failed.id()).orElseThrow().state()).isEqualTo(JobState.DELETED);
+
+        HttpResponse<String> again = send(request(path).header(DashboardHandler.CSRF_HEADER, "1").DELETE());
+        assertThat(again.statusCode()).isEqualTo(409);
+        assertThat(json(again)).containsEntry("status", 409).containsKey("error");
+    }
+
+    @Test
+    void appliesBulkActionsToManyJobs() throws Exception {
+        Job first = failedJob();
+        Job second = failedJob();
+        start(MilauDashboard.builder(storage));
+
+        HttpResponse<String> response = post("api/v1/jobs/delete",
+                "{\"ids\":[\"" + first.id() + "\",\"" + second.id() + "\",\"junk\"]}");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        Map<String, Object> result = json(response);
+        assertThat(result.get("changed")).isEqualTo(2);
+        assertThat(result.get("refused")).isEqualTo(1);
+        assertThat(post("api/v1/jobs/requeue", "{\"ids\": 5}").statusCode()).isEqualTo(400);
+        assertThat(post("api/v1/jobs/requeue", "not json").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void triggersAndDeletesRecurringJobs() throws Exception {
+        storage.saveRecurringJob(new RecurringJobDefinition("reports.daily", Schedule.cron("@daily"), "reports.build",
+                "default", "Daily report", "{}", List.of(), Map.of(), 3, MissedRunPolicy.RUN_ONCE));
+        start(MilauDashboard.builder(storage));
+
+        Map<String, Object> page = json(get("api/v1/recurring-jobs"));
+        assertThat(page.get("total")).isEqualTo(1);
+        assertThat(json(get("api/v1/recurring-jobs/reports.daily")).get("schedule")).isEqualTo("@daily");
+
+        HttpResponse<String> triggered = post("api/v1/recurring-jobs/reports.daily/trigger", "");
+        assertThat(triggered.statusCode()).isEqualTo(200);
+        assertThat(json(triggered).get("recurringJobId")).isEqualTo("reports.daily");
+        assertThat(storage.findByState(JobState.ENQUEUED, PageRequest.first(10)).total())
+                .isEqualTo(1);
+
+        HttpResponse<String> deleted = send(request("api/v1/recurring-jobs/reports.daily")
+                .header(DashboardHandler.CSRF_HEADER, "1").DELETE());
+        assertThat(deleted.statusCode()).isEqualTo(204);
+        assertThat(storage.findRecurringJob("reports.daily")).isEmpty();
+        assertThat(get("api/v1/recurring-jobs/reports.daily").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void listsServers() throws Exception {
+        storage.heartbeat(new ServerInfo("server-1", "host-1", List.of("default"), 4));
+        start(MilauDashboard.builder(storage));
+
+        HttpResponse<String> response = get("api/v1/servers");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        List<?> servers = json.fromJson(response.body(), List.class);
+        assertThat(servers).hasSize(1);
+        assertThat(map(servers.getFirst())).containsEntry("id", "server-1").containsEntry("workerCount", 4);
+    }
+
+    @Test
+    void answersUnknownRoutesAndMethodsWithJsonErrors() throws Exception {
+        start(MilauDashboard.builder(storage));
+
+        HttpResponse<String> unknown = get("api/v1/nothing");
+        assertThat(unknown.statusCode()).isEqualTo(404);
+        assertThat(json(unknown)).containsEntry("status", 404);
+        assertThat(get("api/v2/overview").statusCode()).isEqualTo(404);
+
+        HttpResponse<String> wrongMethod = send(request("api/v1/overview").header(DashboardHandler.CSRF_HEADER, "1")
+                .PUT(HttpRequest.BodyPublishers.noBody()));
+        assertThat(wrongMethod.statusCode()).isEqualTo(405);
+        assertThat(wrongMethod.headers().firstValue("Allow")).hasValue("GET");
+        assertThat(get("api/v1/jobs/not-a-job").statusCode()).isEqualTo(400);
+    }
+
+    // ------------------------------------------------------------------ security
+
+    @Test
+    void basicAuthenticationGuardsTheUiAndTheApi() throws Exception {
+        Job failed = failedJob();
+        start(MilauDashboard.builder(storage).basicAuth("admin", "s3cret"));
+
+        assertThat(get("").statusCode()).isEqualTo(401);
+        assertThat(get("").headers().firstValue("WWW-Authenticate")).hasValueSatisfying(
+                value -> assertThat(value).startsWith("Basic realm=\"Milau dashboard\""));
+        assertThat(send(request("api/v1/overview").header("Authorization", basic("admin", "wrong")).GET()).statusCode())
+                .isEqualTo(401);
+        assertThat(send(request("api/v1/overview").header("Authorization", basic("someone", "s3cret")).GET()).statusCode())
+                .isEqualTo(401);
+
+        HttpResponse<String> info = send(request("api/v1/info").header("Authorization", basic("admin", "s3cret")).GET());
+        assertThat(info.statusCode()).isEqualTo(200);
+        assertThat(json(info)).containsEntry("user", "admin");
+
+        HttpResponse<String> requeued = send(request("api/v1/jobs/" + failed.id() + "/requeue")
+                .header("Authorization", basic("admin", "s3cret"))
+                .header(DashboardHandler.CSRF_HEADER, "1")
+                .POST(HttpRequest.BodyPublishers.noBody()));
+        assertThat(requeued.statusCode()).isEqualTo(200);
+        assertThat(storage.find(failed.id()).orElseThrow().current())
+                .hasFieldOrPropertyWithValue("reason", "requeued from the dashboard by admin");
+    }
+
+    @Test
+    void readOnlyModeRefusesChanges() throws Exception {
+        Job failed = failedJob();
+        start(MilauDashboard.builder(storage).readOnly(true));
+
+        assertThat(json(get("api/v1/info"))).containsEntry("readOnly", true);
+        HttpResponse<String> refused = post("api/v1/jobs/" + failed.id() + "/requeue", "");
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(json(refused).get("error")).isEqualTo("the dashboard is read-only");
+        assertThat(storage.find(failed.id()).orElseThrow().state()).isEqualTo(JobState.FAILED);
+    }
+
+    @Test
+    void canBeServedUnderAContextPath() throws Exception {
+        start(MilauDashboard.builder(storage).contextPath("/ops/milau/"));
+
+        assertThat(dashboard.uri().getPath()).isEqualTo("/ops/milau/");
+        assertThat(get("").body()).contains("<div id=\"root\"></div>");
+        assertThat(get("api/v1/overview").statusCode()).isEqualTo(200);
+
+        HttpResponse<String> withoutSlash = http.send(HttpRequest.newBuilder(
+                dashboard.uri().resolve("/ops/milau")).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(withoutSlash.statusCode()).isEqualTo(308);
+        assertThat(withoutSlash.headers().firstValue("Location")).hasValue("/ops/milau/");
+        assertThat(http.send(HttpRequest.newBuilder(dashboard.uri().resolve("/ops/milaux/")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(404);
+        assertThatThrownBy(() -> MilauDashboard.builder(storage).contextPath("ops"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ------------------------------------------------------------------ live updates
+
+    @Test
+    void streamsTheOverviewAndEveryChangeAsServerSentEvents() throws Exception {
+        start(MilauDashboard.builder(storage).liveUpdateInterval(Duration.ofMillis(100)));
+        BlockingQueue<String> events = openEventStream();
+
+        Map<String, Object> first = nextOverview(events);
+        assertThat(map(first.get("jobs"))).containsEntry("ENQUEUED", 0);
+
+        storage.create(TestJobs.enqueued("default", Clock.systemUTC()));
+
+        Map<String, Object> changed = nextOverview(events);
+        while (map(changed.get("jobs")).get("ENQUEUED").equals(0)) {
+            changed = nextOverview(events);
+        }
+        assertThat(map(changed.get("jobs"))).containsEntry("ENQUEUED", 1);
+    }
+
+    @Test
+    void closingTheDashboardEndsOpenStreamsAndFreesThePort() throws Exception {
+        start(MilauDashboard.builder(storage).port(0));
+        int port = dashboard.port();
+        BlockingQueue<String> events = openEventStream();
+        nextOverview(events);
+
+        dashboard.close();
+
+        String line = events.poll(10, TimeUnit.SECONDS);
+        while (line != null && !line.equals(END_OF_STREAM)) {
+            line = events.poll(10, TimeUnit.SECONDS);
+        }
+        assertThat(line).as("the stream ends").isEqualTo(END_OF_STREAM);
+        try (MilauDashboard again = MilauDashboard.builder(storage).port(port).build().start()) {
+            assertThat(again.port()).isEqualTo(port);
+        }
+        assertThatThrownBy(dashboard::port).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void startsOnce() {
+        start(MilauDashboard.builder(storage));
+
+        assertThatThrownBy(dashboard::start).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MilauDashboard.builder(storage).port(dashboard.port()).build().start())
+                .isInstanceOf(UncheckedIOException.class);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static final String END_OF_STREAM = "<end of stream>";
+
+    private void start(MilauDashboard.Builder builder) {
+        dashboard = builder.port(0).build().start();
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(dashboard.uri().resolve(path)).timeout(Duration.ofSeconds(10));
+    }
+
+    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
+        return send(request(path).GET());
+    }
+
+    private HttpResponse<String> post(String path, String body) throws IOException, InterruptedException {
+        return send(request(path)
+                .header(DashboardHandler.CSRF_HEADER, "1")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    private HttpResponse<String> send(HttpRequest.Builder request) throws IOException, InterruptedException {
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private Map<String, Object> json(HttpResponse<String> response) {
+        return map(json.fromJson(response.body(), Map.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object value) {
+        return (Map<String, Object>) value;
+    }
+
+    private static String basic(String username, String password) {
+        return "Basic " + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private Job failedJob() {
+        storage.create(TestJobs.enqueued("fail", Clock.systemUTC()));
+        Job claimed = storage.claim(new ClaimRequest("fail", "worker-1", 1, Duration.ofMinutes(5))).getFirst();
+        return storage.fail(claimed, JobFailure.of(new IllegalStateException("boom")));
+    }
+
+    /** Reads the event stream's lines on a virtual thread; the stream's end is {@link #END_OF_STREAM}. */
+    private BlockingQueue<String> openEventStream() throws IOException, InterruptedException {
+        HttpResponse<Stream<String>> response = http.send(
+                HttpRequest.newBuilder(dashboard.uri().resolve("api/v1/events")).GET().build(),
+                HttpResponse.BodyHandlers.ofLines());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("text/event-stream; charset=utf-8");
+        var lines = new LinkedBlockingQueue<String>();
+        Thread.ofVirtual().start(() -> {
+            try (Stream<String> body = response.body()) {
+                body.forEach(lines::add);
+            } catch (UncheckedIOException e) {
+                // The stream broke off.
+            }
+            lines.add(END_OF_STREAM);
+        });
+        return lines;
+    }
+
+    private Map<String, Object> nextOverview(BlockingQueue<String> lines) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        boolean overviewEvent = false;
+        while (System.nanoTime() < deadline) {
+            String line = lines.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            assertThat(line).as("an overview event within 10 seconds").isNotNull().isNotEqualTo(END_OF_STREAM);
+            if (line.equals("event: overview")) {
+                overviewEvent = true;
+            } else if (overviewEvent && line.startsWith("data: ")) {
+                return map(json.fromJson(line.substring("data: ".length()), Map.class));
+            }
+        }
+        throw new AssertionError("no overview event within 10 seconds");
+    }
+}

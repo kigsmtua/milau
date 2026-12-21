@@ -10,6 +10,8 @@ jedis = "8.1.0"
 spring-boot = "4.2.1"
 # Only for the Kotlin lambda corpus in milau-core's tests; no published module depends on Kotlin.
 kotlin = "2.4.21"
+# Builds the dashboard SPA; downloads its own Node.js, so the build needs no local install.
+node-gradle = "7.1.0"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -33,3 +35,4 @@ kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+node-gradle = { id = "com.github.node-gradle.node", version.ref = "node-gradle" }
