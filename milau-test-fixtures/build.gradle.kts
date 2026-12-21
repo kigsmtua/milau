@@ -2,8 +2,11 @@ plugins {
     id("milau.java-library")
 }
 
-description = "Milau test fixtures, including the storage conformance suite (placeholder until P1)."
+description = "Milau test fixtures: the storage conformance suite every storage provider extends."
 
 dependencies {
     api(project(":milau-core"))
+    api(platform(libs.junit.bom))
+    api(libs.junit.jupiter.api)
+    api(libs.assertj.core)
 }

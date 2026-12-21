@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "01a29819-624b-7c3a-8f2e-4d1c9a7b6e50",
+  "type": "email.send-welcome",
+  "queue": "emails",
+  "name": "Send welcome email to user 42",
+  "args": {
+    "userId": 42,
+    "locale": "en-GB",
+    "discount": 0.15
+  },
+  "labels": ["onboarding", "tenant:acme"],
+  "metadata": {
+    "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  },
+  "maxRetries": 5,
+  "createdAt": "2026-12-21T10:15:30.123456Z"
+}

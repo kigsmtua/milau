@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kigsmtua/milau/blob/master/docs/schemas/job-descriptor-v1.schema.json",
+  "title": "Milau job descriptor, schema version 1",
+  "description": "What a Milau job runs, in a form any language can read and write. See docs/job-descriptor.md.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "type", "args", "createdAt"],
+  "properties": {
+    "schemaVersion": {
+      "description": "The descriptor schema version. Readers refuse any version they do not know.",
+      "const": 1
+    },
+    "id": {
+      "description": "An RFC 9562 version 7 UUID in canonical form. Writers emit lower case.",
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "type": {
+      "description": "The logical job type, which a handler registry maps to code. Never a class name.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "queue": {
+      "description": "The queue the job is claimed from.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+      "default": "default"
+    },
+    "name": {
+      "description": "A human-readable name for dashboards. Defaults to the type.",
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+    },
+    "args": {
+      "description": "The handler's arguments, as named members.",
+      "type": "object"
+    },
+    "labels": {
+      "description": "Labels for filtering.",
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^(?=.*\\S)[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      },
+      "default": []
+    },
+    "metadata": {
+      "description": "String keys and values for integrations, such as W3C trace context.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "maxLength": 128,
+        "pattern": "^(?=.*\\S)[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "default": {}
+    },
+    "maxRetries": {
+      "description": "How many times a failed job may be retried.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 10
+    },
+    "createdAt": {
+      "description": "When the job was created: an RFC 3339 timestamp. Writers emit UTC with a Z suffix, to the microsecond at most.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

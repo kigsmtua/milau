@@ -1,7 +1,9 @@
 /**
- * Milau test fixtures, including the storage conformance suite.
+ * Milau test fixtures: a {@link io.github.kigsmtua.milau.testing.MutableClock} and
+ * {@link io.github.kigsmtua.milau.testing.TestJobs} for tests, and the storage conformance suite in
+ * {@link io.github.kigsmtua.milau.testing.storage}.
  *
- * <p>Placeholder package for the Milau 1.0 skeleton. The package root follows the placeholder
- * {@code milauGroup} and will move with it once the organisation domain is decided.
+ * <p>The package root follows the placeholder {@code milauGroup} and will move with it once the
+ * organisation domain is decided.
  */
 package io.github.kigsmtua.milau.testing;

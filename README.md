@@ -5,8 +5,21 @@
 
 ## Milau 1.0 (in progress)
 
-Milau's core is being rewritten from scratch as 1.0. Nothing is released yet, and there is no job API on `master` today: the build holds only the module skeleton.
+Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, the storage SPI and an in-memory provider. Nothing runs jobs yet: the background job server and the PostgreSQL provider come next, and the other modules are still placeholders.
 
+```java
+@JobType("email.send-welcome")
+record SendWelcomeEmail(long userId) implements JobRequest {}
+
+JobClient client = new JobClient(new InMemoryJobStorage());
+JobId now = client.enqueue(new SendWelcomeEmail(42));
+JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWelcomeEmail(43),
+        JobOptions.defaults().withQueue("emails").withLabels("onboarding").withMaxRetries(3));
+```
+
+- **Jobs** are immutable records with a UUIDv7 id, a logical type (never a class name), JSON args, labels, metadata and an attempt count. Their portable part is a versioned, language-neutral JSON [job descriptor](docs/job-descriptor.md), so SDKs in other languages can follow.
+- **States:** `SCHEDULED`, `ENQUEUED`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `DELETED`, with an explicit [transition table](docs/job-states.md) and a timestamped history.
+- **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
 - **Java 25 or later.** The modules compile for Java 25, the latest LTS, and CI tests them on Java 25 and on the newest GA JDK.
 - **Modules:** `milau-core`, `milau-storage-postgres`, `milau-storage-redis`, `milau-dashboard`, `milau-spring-boot-starter` and `milau-test-fixtures`.
 - **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second.
