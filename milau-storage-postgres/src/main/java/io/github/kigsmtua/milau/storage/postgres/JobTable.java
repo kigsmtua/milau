@@ -5,6 +5,7 @@ import io.github.kigsmtua.milau.core.job.JobDescriptor;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.Lease;
+import io.github.kigsmtua.milau.core.json.JobRecordJson;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobAlreadyExistsException;
 import io.github.kigsmtua.milau.core.storage.JobNotFoundException;
@@ -62,7 +63,7 @@ final class JobTable {
     private static final int INSERT_BATCH = 500;
 
     private final Clock clock;
-    private final JobJson json;
+    private final JobRecordJson json;
     private final String insert;
     private final String update;
     private final String selectById;
@@ -73,7 +74,7 @@ final class JobTable {
     private final String selectExpiredLeases;
     private final String table;
 
-    JobTable(String quotedSchema, Clock clock, JobJson json) {
+    JobTable(String quotedSchema, Clock clock, JobRecordJson json) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.json = Objects.requireNonNull(json, "json");
         String table = quotedSchema + ".milau_jobs";

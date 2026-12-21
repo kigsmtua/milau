@@ -2,12 +2,14 @@ plugins {
     id("milau.java-library")
 }
 
-description = "Milau storage provider for Redis (placeholder until P4)."
+description = "Milau storage provider for Redis 7 and later."
 
 dependencies {
     api(project(":milau-core"))
-    implementation(libs.jedis)
+    // The builder takes a Jedis UnifiedJedis, so Jedis is part of the API.
+    api(libs.jedis)
 
+    testImplementation(project(":milau-test-fixtures"))
     testImplementation(platform(libs.testcontainers.bom))
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.core)

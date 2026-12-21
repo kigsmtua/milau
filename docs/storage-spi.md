@@ -45,7 +45,7 @@ A lease that has expired can still be renewed, completed or failed while no othe
 
 ## Recurring jobs
 
-A provider that can keep [recurring jobs](scheduling.md) also implements `RecurringJobStorage`, which extends `JobStorage`. Both providers do. A background job server whose handlers declare `@Recurring` jobs needs one.
+A provider that can keep [recurring jobs](scheduling.md) also implements `RecurringJobStorage`, which extends `JobStorage`. Every provider does. A background job server whose handlers declare `@Recurring` jobs needs one.
 
 | Operation | What it does |
 |---|---|
@@ -84,6 +84,7 @@ The suite covers creation, bulk creation, claim order, due times, lease expiry a
 
 - `InMemoryJobStorage` in `milau-core`, described below.
 - `PostgresJobStorage` in `milau-storage-postgres`, for PostgreSQL 16 or later: see [PostgreSQL storage](storage-postgres.md).
+- `RedisJobStorage` in `milau-storage-redis`, for Redis 7 or later: see [Redis storage](storage-redis.md).
 
 `milau-test-fixtures` also has helpers for testing servers on a provider: `FaultyJobStorage`, which fails every call while it is down, and the `ExecutionJournal`, `ChaosJob` and `ChaosJobHandler` that the chaos tests use.
 

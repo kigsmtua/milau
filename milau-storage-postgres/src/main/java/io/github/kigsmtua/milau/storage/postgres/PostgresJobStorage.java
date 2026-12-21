@@ -5,6 +5,7 @@ import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
+import io.github.kigsmtua.milau.core.json.JobRecordJson;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
@@ -70,7 +71,7 @@ public final class PostgresJobStorage implements RecurringJobStorage {
     private PostgresJobStorage(DataSource dataSource, String schema, Clock clock, JsonMapper jsonMapper) {
         this.dataSource = dataSource;
         this.schema = schema;
-        var json = new JobJson(jsonMapper);
+        var json = new JobRecordJson(jsonMapper);
         this.table = new JobTable(Sql.quoteSchema(schema), clock, json);
         this.servers = new ServerTable(Sql.quoteSchema(schema), clock);
         this.recurringJobs = new RecurringJobTable(Sql.quoteSchema(schema), clock, json, table);

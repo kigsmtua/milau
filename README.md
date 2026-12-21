@@ -5,13 +5,13 @@
 
 ## Milau 1.0 (in progress)
 
-Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, lambda jobs, the storage SPI, an in-memory provider, the background job server that runs jobs, and recurring jobs. `milau-storage-postgres` keeps jobs in PostgreSQL. The other modules are still placeholders.
+Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, lambda jobs, the storage SPI, an in-memory provider, the background job server that runs jobs, and recurring jobs. `milau-storage-postgres` keeps jobs in PostgreSQL, and `milau-storage-redis` in Redis. The other modules are still placeholders.
 
 ```java
 @JobType("email.send-welcome")
 record SendWelcomeEmail(long userId) implements JobRequest {}
 
-InMemoryJobStorage storage = new InMemoryJobStorage(); // or PostgresJobStorage
+InMemoryJobStorage storage = new InMemoryJobStorage(); // or PostgresJobStorage, RedisJobStorage
 JobClient client = new JobClient(storage);
 JobId now = client.enqueue(new SendWelcomeEmail(42));
 JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWelcomeEmail(43),
@@ -47,11 +47,11 @@ try (BackgroundJobServer server = BackgroundJobServer.builder(storage)
 - **Lambda jobs:** `client.enqueue(() -> mailer.sendWelcome(userId))`, or `client.<Mailer>enqueue(m -> m.sendWelcome(userId))` for a service the server resolves; Kotlin lambdas too. Milau reads the lambda's bytecode with the class-file API when the job is created and stores the call as data: the method, its parameter types and the arguments as JSON, in a job of type `jvm:method`. A server gets the object to call from a pluggable `JobActivator`, such as an IoC container's bean lookup. A lambda that is not one method call with captured, constant or field arguments is rejected when the job is created, with a message that says why ([lambda jobs](docs/lambda-jobs.md)).
 - **States:** `SCHEDULED`, `ENQUEUED`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `DELETED`, with an explicit [transition table](docs/job-states.md) and a timestamped history.
 - **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write, plus the server registry and master lease. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
-- **Background job server:** each job runs on a virtual thread, under a worker limit. The server claims with leases and renews them while the job runs. Failed jobs are retried with exponential back-off and jitter up to the job's `maxRetries`, then FAILED with the error recorded. Job filters hook into every job, and handlers can read `JobContext.current()` (a `ScopedValue`). One master, elected through storage, recovers orphaned jobs and deletes old SUCCEEDED and DELETED jobs. Shutdown is graceful. Delivery is at-least-once, and no job runs on two servers at once while its lease is valid. Chaos tests check that while worker JVMs are killed with `kill -9` and PostgreSQL restarts ([background job server](docs/background-job-server.md)).
+- **Background job server:** each job runs on a virtual thread, under a worker limit. The server claims with leases and renews them while the job runs. Failed jobs are retried with exponential back-off and jitter up to the job's `maxRetries`, then FAILED with the error recorded. Job filters hook into every job, and handlers can read `JobContext.current()` (a `ScopedValue`). One master, elected through storage, recovers orphaned jobs and deletes old SUCCEEDED and DELETED jobs. Shutdown is graceful. Delivery is at-least-once, and no job runs on two servers at once while its lease is valid. Chaos tests check that while worker JVMs are killed with `kill -9` and PostgreSQL or Redis restarts ([background job server](docs/background-job-server.md)).
 - **Scheduling:** recurring jobs on cron schedules (5 or 6 fields, with `L`, `W` and `#`) or fixed intervals, in any time zone, with defined daylight saving time behaviour. Create, update, trigger and delete them by a stable id, or declare them with `@Recurring` on a handler. The master server makes each slot's run exactly once across servers, and a per-job policy decides what happens to runs missed while no server was up. `JobClient.enqueueAll` stores many jobs in one call. A language-neutral cron conformance corpus pins the behaviour ([scheduling](docs/scheduling.md)).
 - **Java 25 or later.** The modules compile for Java 25, the latest LTS, and CI tests them on Java 25 and on the newest GA JDK.
 - **Modules:** `milau-core`, `milau-storage-postgres`, `milau-storage-redis`, `milau-dashboard`, `milau-spring-boot-starter` and `milau-test-fixtures`.
-- **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second. The [PostgreSQL provider](docs/storage-postgres.md) supports PostgreSQL 16 or later, applies its own schema migrations, claims with `FOR UPDATE SKIP LOCKED`, and can create jobs inside your own database transaction.
+- **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second. The [PostgreSQL provider](docs/storage-postgres.md) supports PostgreSQL 16 or later, applies its own schema migrations, claims with `FOR UPDATE SKIP LOCKED`, and can create jobs inside your own database transaction. The [Redis provider](docs/storage-redis.md) supports Redis 7 or later, with every multi-key change in one atomic Lua script and claims that reserve jobs from a sorted set for the length of their lease; its [durability section](docs/storage-redis.md#durability-configure-redis-for-it) says how to configure Redis so jobs survive a restart.
 - **Coordinates:** a single `milauGroup` Gradle property sets the groupId, with lowercase artifactIds. `io.github.kigsmtua` is a placeholder until the organisation domain is decided, so nothing is published to Maven Central yet.
 - **License:** Apache-2.0.
 

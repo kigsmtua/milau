@@ -1,6 +1,7 @@
 package io.github.kigsmtua.milau.storage.postgres;
 
 import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.json.JobRecordJson;
 import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
@@ -46,7 +47,7 @@ final class RecurringJobTable {
     private static final int COLUMN_COUNT = 15;
 
     private final Clock clock;
-    private final JobJson json;
+    private final JobRecordJson json;
     private final JobTable jobs;
     private final String insert;
     private final String update;
@@ -60,7 +61,7 @@ final class RecurringJobTable {
     private final String insertRun;
     private final String moveNextRun;
 
-    RecurringJobTable(String quotedSchema, Clock clock, JobJson json, JobTable jobs) {
+    RecurringJobTable(String quotedSchema, Clock clock, JobRecordJson json, JobTable jobs) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.json = Objects.requireNonNull(json, "json");
         this.jobs = Objects.requireNonNull(jobs, "jobs");
