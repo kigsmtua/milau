@@ -109,3 +109,6 @@ venv.bak/
 .idea
 nbproject/
 license.txt
+
+# Dashboard SPA dependencies, installed by the Gradle build
+node_modules/
