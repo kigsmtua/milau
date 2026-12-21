@@ -75,6 +75,7 @@ Every path is under `<context path>api/v1/`. Answers are JSON, with times as ISO
 | 404 | No such job, recurring job or path; or recurring jobs asked of a storage that keeps none |
 | 405 | A method the path does not take; the `Allow` header lists the ones it does |
 | 409 | The job's state does not allow the change, such as requeueing a PROCESSING job, or the job kept changing while the change was tried |
+| 421 | Basic authentication is off and the `Host` header names a host the dashboard does not answer for; see [security](#security) |
 
 | Method and path | Answer |
 |---|---|
