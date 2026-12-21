@@ -33,12 +33,15 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
+import redis.clients.jedis.CommandArguments;
+import redis.clients.jedis.Connection;
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.RedisClusterClient;
 import redis.clients.jedis.RedisSentinelClient;
+import redis.clients.jedis.providers.ConnectionProvider;
 
 /** What the Redis provider does beyond the conformance suite. */
 class RedisJobStorageTest {
@@ -101,6 +104,40 @@ class RedisJobStorageTest {
                 assertThat(RedisJobStorage.Builder.unboundedPoolWait(waitsForever)).hasValueSatisfying(
                         warning -> assertThat(warning).contains("maxWait"));
             }
+        }
+
+        @Test
+        void buildsWithoutAPoolWarningOnACustomConnectionProvider() {
+            try (RedisClient custom = RedisClient.builder().connectionProvider(new BorrowingProvider()).build()) {
+                assertThat(RedisJobStorage.Builder.unboundedPoolWait(custom)).as("cannot tell").isEmpty();
+                String prefix = RedisTestServer.newPrefix();
+                prefixes.add(prefix);
+                assertThat(RedisJobStorage.builder(custom).keyPrefix(prefix).build()).isNotNull();
+            }
+            try (RedisSentinelClient sentinel = RedisSentinelClient.builder()
+                            .masterName("primary")
+                            .sentinels(Set.of(new HostAndPort("localhost", 26379)))
+                            .connectionProvider(new BorrowingProvider())
+                            .build()) {
+                assertThat(RedisJobStorage.Builder.unboundedPoolWait(sentinel)).as("cannot tell").isEmpty();
+            }
+        }
+
+        /** A connection provider of the application's own, borrowing from the shared client's pool. */
+        private static final class BorrowingProvider implements ConnectionProvider {
+
+            @Override
+            public Connection getConnection() {
+                return SERVER.client().getPool().getResource();
+            }
+
+            @Override
+            public Connection getConnection(CommandArguments args) {
+                return getConnection();
+            }
+
+            @Override
+            public void close() {}
         }
 
         @Test

@@ -783,15 +783,21 @@ public final class RedisJobStorage implements RecurringJobStorage {
          * Warns of a {@code RedisClient}, {@code RedisSentinelClient} or {@code RedisClusterClient}
          * with a pool that waits forever for a connection (a negative {@code maxWait}, the default):
          * its waiting threads busy-spin rather than park, which can starve every virtual-thread
-         * carrier.
+         * carrier. A client built on a custom connection provider is not checked.
          */
         static Optional<String> unboundedPoolWait(UnifiedJedis redis) {
-            Collection<? extends Pool<Connection>> pools = switch (redis) {
-                case RedisClient client -> List.of(client.getPool());
-                case RedisSentinelClient client -> client.getPrimaryNodesConnectionMap().values();
-                case RedisClusterClient client -> client.getClusterNodes().values();
-                default -> List.of();
-            };
+            Collection<? extends Pool<Connection>> pools;
+            try {
+                pools = switch (redis) {
+                    case RedisClient client -> List.of(client.getPool());
+                    case RedisSentinelClient client -> client.getPrimaryNodesConnectionMap().values();
+                    case RedisClusterClient client -> client.getClusterNodes().values();
+                    default -> List.of();
+                };
+            } catch (ClassCastException e) {
+                LOG.debug("Cannot see the pools of a Redis client with a custom connection provider", e);
+                return Optional.empty();
+            }
             if (pools.stream().anyMatch(pool -> pool.getMaxWaitDuration().isNegative())) {
                 return Optional.of("A connection pool of the Redis client waits forever for a connection (maxWait "
                         + "unset): Apache Commons Pool then busy-spins a waiting thread instead of parking it, "
