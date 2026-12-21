@@ -38,4 +38,6 @@ include(
     "milau-dashboard",
     "milau-spring-boot-starter",
     "milau-test-fixtures",
+    // Not published: a sample application of the Spring Boot starter.
+    "milau-spring-boot-sample",
 )

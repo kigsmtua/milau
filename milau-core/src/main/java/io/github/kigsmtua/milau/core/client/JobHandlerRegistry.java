@@ -1,13 +1,8 @@
 package io.github.kigsmtua.milau.core.client;
 
 import io.github.kigsmtua.milau.core.job.Job;
-import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
-import io.github.kigsmtua.milau.core.schedule.IntervalSchedule;
-import io.github.kigsmtua.milau.core.schedule.Schedule;
-import java.time.DateTimeException;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -89,34 +84,7 @@ public final class JobHandlerRegistry {
     }
 
     private static Optional<RecurringJobDefinition> recurringJobOf(Registration<?> registration) {
-        Class<?> handlerClass = registration.handler().getClass();
-        Recurring recurring = handlerClass.getAnnotation(Recurring.class);
-        if (recurring == null) {
-            return Optional.empty();
-        }
-        String where = "@" + Recurring.class.getSimpleName() + " on " + handlerClass.getName();
-        boolean cron = !recurring.cron().isBlank();
-        if (cron == !recurring.interval().isBlank()) {
-            throw new IllegalArgumentException(where + " needs exactly one of cron and interval");
-        }
-        try {
-            Schedule schedule = cron
-                    ? Schedule.cron(recurring.cron(), ZoneId.of(recurring.zone()))
-                    : IntervalSchedule.parse(recurring.interval());
-            return Optional.of(new RecurringJobDefinition(
-                    recurring.id(),
-                    schedule,
-                    registration.type(),
-                    recurring.queue(),
-                    registration.type(),
-                    "{}",
-                    List.of(),
-                    Map.of(),
-                    JobConstraints.DEFAULT_MAX_RETRIES,
-                    recurring.missedRunPolicy()));
-        } catch (IllegalArgumentException | DateTimeException e) {
-            throw new IllegalArgumentException(where + " is invalid: " + e.getMessage(), e);
-        }
+        return RecurringDeclarations.ofHandler(registration.handler().getClass(), registration.type());
     }
 
     /**

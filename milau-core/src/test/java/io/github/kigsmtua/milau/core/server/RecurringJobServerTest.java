@@ -9,12 +9,16 @@ import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
 import io.github.kigsmtua.milau.core.client.JobRequest;
 import io.github.kigsmtua.milau.core.client.JobType;
 import io.github.kigsmtua.milau.core.client.Recurring;
+import io.github.kigsmtua.milau.core.client.RecurringDeclarations;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
+import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
+import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobStorageException;
 import io.github.kigsmtua.milau.core.storage.Page;
@@ -31,9 +35,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -128,6 +134,114 @@ class RecurringJobServerTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("tick")
                 .hasMessageContaining("RecurringJobStorage");
+    }
+
+    @Test
+    void aServerRegistersTheRecurringJobsAddedToItsBuilderAndRunsThem() throws NoSuchMethodException {
+        RecurringJobDefinition reportJob = RecurringDeclarations.ofMethod(Reports.class,
+                Reports.class.getMethod("rebuild"), new JacksonJsonMapper()).orElseThrow();
+        var reports = new Reports();
+        BackgroundJobServer server = BackgroundJobServer.builder(storage)
+                .recurringJobs(List.of(reportJob))
+                .jobActivator(type -> reports)
+                .pollInterval(Duration.ofMillis(20))
+                .heartbeatInterval(Duration.ofMillis(100))
+                .leaseDuration(Duration.ofHours(1))
+                .missedRunThreshold(Duration.ofHours(1))
+                .clock(clock)
+                .build();
+        servers.add(server.start());
+
+        assertThat(storage.findRecurringJob("reports.rebuild")).map(RecurringJob::definition).contains(reportJob);
+        clock.advance(Duration.ofSeconds(10));
+        await(() -> reports.runs.get() == 1);
+    }
+
+    @Test
+    void recurringJobIdsMustBeUniqueAcrossHandlersAndTheBuilder() {
+        JobHandlerRegistry handlers = JobHandlerRegistry.builder().register(Tick.class, new TickHandler()).build();
+        RecurringJobDefinition tickAgain = everyMinute("tick", "test.other");
+
+        assertThatThrownBy(() -> BackgroundJobServer.builder(storage, handlers)
+                        .recurringJobs(List.of(tickAgain))
+                        .build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("recurring job id tick is declared twice");
+    }
+
+    @Test
+    void recurringJobsAddedToTheBuilderNeedARecurringJobStorage() {
+        RecurringJobDefinition tick = everyMinute("tick", "test.tick");
+
+        assertThatThrownBy(() -> BackgroundJobServer.builder(new FaultyJobStorage(storage))
+                        .recurringJobs(List.of(tick)).build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("tick")
+                .hasMessageContaining("RecurringJobStorage");
+    }
+
+    @Test
+    void recurringJobsAddedToABuiltServerAreRegisteredWhenItStarts() {
+        RecurringJobDefinition added = everyMinute("added", "test.added");
+        BackgroundJobServer server = BackgroundJobServer.builder(storage)
+                .pollInterval(Duration.ofMillis(20))
+                .heartbeatInterval(Duration.ofMillis(100))
+                .clock(clock)
+                .build();
+        servers.add(server);
+
+        server.addRecurringJobs(List.of(added));
+        server.start();
+
+        assertThat(storage.findRecurringJob("added")).map(RecurringJob::definition).contains(added);
+        assertThatThrownBy(() -> server.addRecurringJobs(List.of(everyMinute("late", "test.late"))))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void recurringJobsAddedToABuiltServerMustHaveUniqueIds() {
+        JobHandlerRegistry handlers = JobHandlerRegistry.builder().register(Tick.class, new TickHandler()).build();
+        BackgroundJobServer server = BackgroundJobServer.builder(storage, handlers)
+                .recurringJobs(List.of(everyMinute("built", "test.built")))
+                .build();
+        servers.add(server);
+
+        assertThatThrownBy(() -> server.addRecurringJobs(List.of(everyMinute("tick", "test.other"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("recurring job id tick is declared twice");
+        assertThatThrownBy(() -> server.addRecurringJobs(List.of(everyMinute("built", "test.other"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("recurring job id built is declared twice");
+        assertThatThrownBy(() -> server.addRecurringJobs(
+                        List.of(everyMinute("twin", "test.a"), everyMinute("twin", "test.b"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("recurring job id twin is declared twice");
+    }
+
+    @Test
+    void recurringJobsAddedToABuiltServerNeedARecurringJobStorage() {
+        BackgroundJobServer server = BackgroundJobServer.builder(new FaultyJobStorage(storage)).build();
+        servers.add(server);
+
+        assertThatThrownBy(() -> server.addRecurringJobs(List.of(everyMinute("tick", "test.tick"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("tick")
+                .hasMessageContaining("RecurringJobStorage");
+    }
+
+    private static RecurringJobDefinition everyMinute(String id, String type) {
+        return new RecurringJobDefinition(id, Schedule.every(Duration.ofMinutes(1)), type, "default", type, "{}",
+                List.of(), Map.of(), 3, MissedRunPolicy.RUN_ONCE);
+    }
+
+    /** A bean-like service with a recurring method. */
+    public static final class Reports {
+        final AtomicInteger runs = new AtomicInteger();
+
+        @Recurring(id = "reports.rebuild", interval = "PT10S")
+        public void rebuild() {
+            runs.incrementAndGet();
+        }
     }
 
     @Test

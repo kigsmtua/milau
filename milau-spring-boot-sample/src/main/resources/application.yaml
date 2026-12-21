@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: milau-sample
+  sql:
+    init:
+      mode: always
+  lifecycle:
+    # Room for the job server's own shutdown timeout below.
+    timeout-per-shutdown-phase: 40s
+
+milau:
+  # auto picks PostgreSQL because milau-storage-postgres is on the classpath and there is a DataSource.
+  storage:
+    type: auto
+    postgres:
+      schema: milau
+  background-job-server:
+    queues: default
+    shutdown-timeout: 30s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: always

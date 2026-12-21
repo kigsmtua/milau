@@ -9,9 +9,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Makes a {@link JobHandler} run on a schedule. A background job server registers a recurring job
- * for every annotated handler in its registry when it starts; registering is idempotent, so every
- * server can do it.
+ * Makes a {@link JobHandler}, or a method with no parameters, run on a schedule.
+ *
+ * <p>On a handler class, a background job server registers a recurring job for every annotated
+ * handler in its registry when it starts; registering is idempotent, so every server can do it.
  *
  * <pre>{@code
  * @JobType("reports.nightly")
@@ -23,16 +24,29 @@ import java.lang.annotation.Target;
  * }
  * }</pre>
  *
- * <p>Give exactly one of {@link #cron()} and {@link #interval()}. Each run's args are the empty JSON
- * object {@code {}}, so the request type should be a record without components. To give runs args,
- * create the recurring job with {@link RecurringJobClient} instead.
+ * <p>On a method, each run is a lambda job that calls the method, on an object the server's
+ * {@link io.github.kigsmtua.milau.core.lambda.JobActivator} supplies unless the method is static.
+ * Methods are found by an IoC integration such as the Spring Boot starter, which scans its beans
+ * and hands the recurring jobs to the server; {@link RecurringDeclarations#ofMethod} reads one.
+ *
+ * <pre>{@code
+ * @Service
+ * class Reports {
+ *     @Recurring(id = "reports.rebuild", interval = "PT15M")
+ *     public void rebuildAll() { ... }
+ * }
+ * }</pre>
+ *
+ * <p>Give exactly one of {@link #cron()} and {@link #interval()}. On a handler, each run's args are
+ * the empty JSON object {@code {}}, so the request type should be a record without components. To
+ * give runs args, create the recurring job with {@link RecurringJobClient} instead.
  *
  * <p>Removing the annotation does not delete the recurring job: delete it with
  * {@link RecurringJobClient#delete}.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target(ElementType.TYPE)
+@Target({ElementType.TYPE, ElementType.METHOD})
 public @interface Recurring {
 
     /**

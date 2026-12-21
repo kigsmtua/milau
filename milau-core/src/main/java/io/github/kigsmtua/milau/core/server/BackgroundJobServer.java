@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -91,7 +92,8 @@ import org.slf4j.LoggerFactory;
  *       SUCCEEDED jobs older than {@code succeededRetention} and DELETED jobs older than
  *       {@code deletedRetention}. FAILED jobs are kept.
  *   <li><b>Recurring jobs.</b> On a {@link RecurringJobStorage}, the server registers the recurring
- *       jobs its handlers declare with {@link io.github.kigsmtua.milau.core.client.Recurring} when it
+ *       jobs its handlers declare with {@link io.github.kigsmtua.milau.core.client.Recurring}, and
+ *       those added with {@link Builder#recurringJobs} or {@link #addRecurringJobs}, when it
  *       starts, and the master makes the runs of due recurring jobs every {@code pollInterval}:
  *       exactly one run per slot, however many servers there are. Slots more than
  *       {@code missedRunThreshold} old were missed while no server was scheduling; each recurring
@@ -149,13 +151,14 @@ public final class BackgroundJobServer implements AutoCloseable {
     private final int claimBatch;
     private final RecurringJobStorage recurringStorage;
     private final RecurringJobScheduler recurringScheduler;
-    /** Recurring jobs the handlers declare that are not yet stored; retried until they are. */
+    /** Declared recurring jobs not yet stored; retried until they are. */
     private final ConcurrentLinkedQueue<RecurringJobDefinition> unregistered;
 
     private final Semaphore permits;
     private final ConcurrentHashMap<JobId, RunningJob> running = new ConcurrentHashMap<>();
     private final CountDownLatch stopClaiming = new CountDownLatch(1);
     private final CountDownLatch stopServices = new CountDownLatch(1);
+    private final CountDownLatch stopped = new CountDownLatch(1);
     private final ReentrantLock lifecycleLock = new ReentrantLock();
     private final ExecutorService workers;
     private final ExecutorService services;
@@ -209,17 +212,15 @@ public final class BackgroundJobServer implements AutoCloseable {
         this.filters = List.copyOf(allFilters);
         this.claimBatch = Math.min(builder.workerCount, MAX_CLAIM_BATCH);
         this.permits = new Semaphore(builder.workerCount);
-        List<RecurringJobDefinition> declared = handlers.recurringJobs();
+        var declared = new ArrayList<>(handlers.recurringJobs());
+        declared.addAll(builder.recurringJobs);
+        checkRecurringJobs(declared, storage);
         if (storage instanceof RecurringJobStorage recurring) {
             this.recurringStorage = recurring;
             this.recurringScheduler = new RecurringJobScheduler(recurring, clock, missedRunThreshold);
-        } else if (declared.isEmpty()) {
+        } else {
             this.recurringStorage = null;
             this.recurringScheduler = null;
-        } else {
-            throw new IllegalArgumentException("handlers declare recurring jobs "
-                    + declared.stream().map(RecurringJobDefinition::id).toList() + ", but storage "
-                    + storage.getClass().getName() + " does not implement " + RecurringJobStorage.class.getName());
         }
         this.unregistered = new ConcurrentLinkedQueue<>(declared);
         this.workers = Executors.newThreadPerTaskExecutor(
@@ -278,6 +279,34 @@ public final class BackgroundJobServer implements AutoCloseable {
     }
 
     /**
+     * Adds recurring jobs for the server to register when it starts, as
+     * {@link Builder#recurringJobs} does, for an IoC integration that finds them only once the server
+     * is built: after every bean exists, for example.
+     *
+     * @param definitions the recurring jobs; their ids must differ from each other and from those
+     *     the server already declares
+     * @throws IllegalStateException if the server was started or closed
+     * @throws IllegalArgumentException if two recurring jobs have the same id, or storage cannot keep
+     *     recurring jobs
+     */
+    public void addRecurringJobs(Collection<RecurringJobDefinition> definitions) {
+        lifecycleLock.lock();
+        try {
+            if (lifecycle != Lifecycle.NEW) {
+                throw new IllegalStateException("server " + info.id() + " was already started");
+            }
+            var all = new ArrayList<>(unregistered);
+            for (RecurringJobDefinition definition : definitions) {
+                all.add(Objects.requireNonNull(definition, "definition"));
+            }
+            checkRecurringJobs(all, storage);
+            unregistered.addAll(all.subList(unregistered.size(), all.size()));
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
+    /**
      * Starts the server: its first heartbeat, then claiming and running jobs on every queue.
      *
      * @return this server
@@ -313,24 +342,36 @@ public final class BackgroundJobServer implements AutoCloseable {
     /**
      * Shuts the server down gracefully: it stops claiming, waits up to {@code shutdownTimeout} for
      * the running jobs, interrupts any still running and releases their leases so another server
-     * picks them up, then gives up the master lease and forgets itself in storage. Calling it again,
-     * or on a server never started, does nothing.
+     * picks them up, then gives up the master lease and forgets itself in storage. Called while
+     * another thread is closing the server, it waits until that shutdown is complete, so whatever
+     * closes after it, such as storage, never closes under a running shutdown. Called on a server
+     * already closed, or never started, it returns at once.
      */
     @Override
     public void close() {
+        boolean owner;
         lifecycleLock.lock();
         try {
             if (lifecycle == Lifecycle.NEW) {
                 lifecycle = Lifecycle.STOPPED;
                 workers.shutdownNow();
                 services.shutdownNow();
+                stopped.countDown();
             }
-            if (lifecycle != Lifecycle.RUNNING) {
-                return;
+            owner = lifecycle == Lifecycle.RUNNING;
+            if (owner) {
+                lifecycle = Lifecycle.STOPPING;
             }
-            lifecycle = Lifecycle.STOPPING;
         } finally {
             lifecycleLock.unlock();
+        }
+        if (!owner) {
+            try {
+                stopped.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return;
         }
         LOG.info("Stopping Milau server {}: {} jobs running", info.id(), running.size());
         try {
@@ -347,6 +388,7 @@ public final class BackgroundJobServer implements AutoCloseable {
             } finally {
                 lifecycleLock.unlock();
             }
+            stopped.countDown();
         }
     }
 
@@ -696,6 +738,21 @@ public final class BackgroundJobServer implements AutoCloseable {
 
     // ---------------------------------------------------------------- recurring jobs
 
+    /** Checks that the server's recurring jobs have unique ids and that storage can keep them. */
+    private static void checkRecurringJobs(List<RecurringJobDefinition> declared, JobStorage storage) {
+        var ids = new HashSet<String>();
+        for (RecurringJobDefinition definition : declared) {
+            if (!ids.add(definition.id())) {
+                throw new IllegalArgumentException("recurring job id " + definition.id() + " is declared twice");
+            }
+        }
+        if (!declared.isEmpty() && !(storage instanceof RecurringJobStorage)) {
+            throw new IllegalArgumentException("the server declares recurring jobs "
+                    + declared.stream().map(RecurringJobDefinition::id).toList() + ", but storage "
+                    + storage.getClass().getName() + " does not implement " + RecurringJobStorage.class.getName());
+        }
+    }
+
     /** Stores the declared recurring jobs not yet stored, then, on the master, makes due runs. */
     private void scheduleRecurringJobs() {
         do {
@@ -819,6 +876,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         private Duration missedRunThreshold;
         private RetryFilter retryFilter = RetryFilter.defaults();
         private final List<JobFilter> filters = new ArrayList<>();
+        private final List<RecurringJobDefinition> recurringJobs = new ArrayList<>();
         private JsonMapper jsonMapper;
         private JobActivator jobActivator = JobActivator.noArgConstructor();
         private Clock clock = Clock.systemUTC();
@@ -1012,6 +1070,24 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
 
         /**
+         * Adds recurring jobs for the server to register when it starts, after those its handlers
+         * declare with {@link io.github.kigsmtua.milau.core.client.Recurring}, and in the same way: if
+         * storage is unreachable, the server keeps trying. An IoC integration uses it for the methods
+         * annotated with {@code Recurring}; see
+         * {@link io.github.kigsmtua.milau.core.client.RecurringDeclarations}.
+         *
+         * @param definitions the recurring jobs; their ids must differ from each other and from those
+         *     the handlers declare
+         * @return this builder
+         */
+        public Builder recurringJobs(Collection<RecurringJobDefinition> definitions) {
+            for (RecurringJobDefinition definition : definitions) {
+                this.recurringJobs.add(Objects.requireNonNull(definition, "definition"));
+            }
+            return this;
+        }
+
+        /**
          * Sets what supplies the objects lambda jobs call their methods on, such as an IoC container's
          * bean lookup. Default {@link JobActivator#noArgConstructor()}, a new instance per run.
          *
@@ -1065,8 +1141,9 @@ public final class BackgroundJobServer implements AutoCloseable {
          *
          * @return the server, not yet started
          * @throws IllegalArgumentException if {@code serverTimeout} is not longer than
-         *     {@code heartbeatInterval}, or {@code missedRunThreshold} is not longer than a master
-         *     takeover
+         *     {@code heartbeatInterval}, {@code missedRunThreshold} is not longer than a master
+         *     takeover, two recurring jobs have the same id, or the server declares recurring jobs and
+         *     storage cannot keep them
          */
         public BackgroundJobServer build() {
             return new BackgroundJobServer(this);

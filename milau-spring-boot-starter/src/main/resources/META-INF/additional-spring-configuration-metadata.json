@@ -1,0 +1,14 @@
+{
+  "properties": [
+    {
+      "name": "management.health.milau.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether to enable Milau's health indicator, which checks that job storage answers.",
+      "defaultValue": true
+    },
+    {
+      "name": "milau.background-job-server.queues",
+      "defaultValue": ["default"]
+    }
+  ]
+}

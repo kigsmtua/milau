@@ -65,7 +65,21 @@ final class NightlyReportHandler implements JobHandler<NightlyReport> {
 | `queue` | `default` | The queue the runs go to. |
 | `missedRunPolicy` | `RUN_ONCE` | What to do about missed runs. |
 
-Each run's args are `{}`, so the request should be a record without components. To give runs args, use `RecurringJobClient`. An invalid annotation, or two handlers with the same id, fails `JobHandlerRegistry.Builder.build()`. A server whose storage cannot keep recurring jobs refuses to build. If storage is unreachable when the server starts, the server keeps trying to register its recurring jobs. Removing the annotation does not delete the recurring job: delete it with `RecurringJobClient.delete`.
+Each run's args are `{}`, so the request should be a record without components. To give runs args, use `RecurringJobClient`. An invalid annotation, or two handlers with the same id, fails `JobHandlerRegistry.Builder.build()`.
+
+`@Recurring` can also go on a method with no parameters. Each run is then a [lambda job](lambda-jobs.md) that calls the method, on an object the server's `JobActivator` supplies (none for a static method):
+
+```java
+@Service
+class Reports {
+    @Recurring(id = "reports.rebuild", interval = "PT15M")
+    public void rebuildAll() { ... }
+}
+```
+
+An IoC integration finds these methods: the [Spring Boot starter](spring-boot.md) scans its beans. Without one, read them with `RecurringDeclarations.ofMethod` and give them to the server with `BackgroundJobServer.Builder.recurringJobs`.
+
+A server whose storage cannot keep recurring jobs refuses to build. If storage is unreachable when the server starts, the server keeps trying to register its recurring jobs. Removing the annotation does not delete the recurring job: delete it with `RecurringJobClient.delete`.
 
 ## Schedules
 
