@@ -30,6 +30,13 @@ export function JobsPage({ state, params }: { state: string; params: URLSearchPa
     [state, offset, limit, order, liveCount],
   );
   useEffect(() => setSelected(new Set()), [state, offset, limit, order]);
+  useEffect(() => {
+    const shown = new Set((page.data?.items ?? []).map((job) => job.id));
+    setSelected((current) => {
+      const kept = [...current].filter((id) => shown.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [page.data]);
 
   const go = (changes: Record<string, string | number | undefined>) =>
     navigate(`/jobs/${state}`, { offset, limit: limit === 20 ? undefined : limit, order: order === "newest" ? undefined : order, ...changes });

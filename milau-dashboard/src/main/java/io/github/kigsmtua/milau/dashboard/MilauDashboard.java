@@ -18,7 +18,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -54,6 +57,11 @@ import org.slf4j.LoggerFactory;
  * the password with every request. {@linkplain Builder#readOnly(boolean) Read-only mode} refuses every
  * change.
  *
+ * <p>Without basic authentication the dashboard answers only requests addressed to a loopback name,
+ * {@code localhost}, {@code 127.0.0.1} or {@code [::1]}, or to one of the {@linkplain
+ * Builder#allowedHosts allowed hosts}, so a web page whose own host name resolves to this machine
+ * cannot read or change jobs through the visitor's browser.
+ *
  * <p>The REST API is described in {@code docs/dashboard.md}.
  */
 public final class MilauDashboard implements AutoCloseable {
@@ -66,6 +74,8 @@ public final class MilauDashboard implements AutoCloseable {
     /** The address the dashboard listens on unless told otherwise: the local machine only. */
     public static final String DEFAULT_HOST = "127.0.0.1";
 
+    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]");
+
     private static final Pattern CONTEXT_PATH = Pattern.compile("/(?:[A-Za-z0-9._~-]+/)*");
 
     private final DashboardApi api;
@@ -75,6 +85,7 @@ public final class MilauDashboard implements AutoCloseable {
     private final String contextPath;
     private final String username;
     private final byte[] passwordDigest;
+    private final Set<String> allowedHosts;
     private final Duration liveUpdateInterval;
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -93,6 +104,7 @@ public final class MilauDashboard implements AutoCloseable {
         this.contextPath = builder.contextPath;
         this.username = builder.username;
         this.passwordDigest = builder.password == null ? null : sha256(builder.password);
+        this.allowedHosts = Set.copyOf(builder.allowedHosts);
         this.liveUpdateInterval = builder.liveUpdateInterval;
     }
 
@@ -130,7 +142,9 @@ public final class MilauDashboard implements AutoCloseable {
             var assets = new StaticAssets(MilauDashboard.class.getClassLoader());
             HttpContext context = server.createContext(
                     contextPath.equals("/") ? "/" : contextPath.substring(0, contextPath.length() - 1),
-                    new DashboardHandler(api, jsonMapper, assets, liveUpdates, contextPath));
+                    new DashboardHandler(api, jsonMapper, assets, liveUpdates, contextPath, username == null
+                            ? union(LOOPBACK_HOSTS, allowedHosts)
+                            : null));
             if (username != null) {
                 context.setAuthenticator(new Authenticator());
             }
@@ -261,6 +275,12 @@ public final class MilauDashboard implements AutoCloseable {
         }
     }
 
+    private static Set<String> union(Set<String> first, Set<String> second) {
+        var union = new LinkedHashSet<>(first);
+        union.addAll(second);
+        return union;
+    }
+
     private static byte[] sha256(String text) {
         try {
             return MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
@@ -279,6 +299,7 @@ public final class MilauDashboard implements AutoCloseable {
         private String username;
         private String password;
         private boolean readOnly;
+        private final Set<String> allowedHosts = new LinkedHashSet<>();
         private Duration liveUpdateInterval = Duration.ofSeconds(2);
         private JsonMapper jsonMapper = new JacksonJsonMapper();
         private Clock clock = Clock.systemUTC();
@@ -355,6 +376,29 @@ public final class MilauDashboard implements AutoCloseable {
             }
             this.username = newUsername;
             this.password = newPassword;
+            return this;
+        }
+
+        /**
+         * Adds host names the dashboard answers for without basic authentication, besides
+         * {@code localhost}, {@code 127.0.0.1} and {@code [::1]}: such as the name a reverse proxy on
+         * the same machine forwards in the {@code Host} header. A request whose {@code Host} names
+         * another host is refused with HTTP 421, whatever its port. With {@linkplain #basicAuth basic
+         * authentication} every host is answered.
+         *
+         * @param hosts host names or IP addresses, without a port
+         * @return this builder
+         */
+        public Builder allowedHosts(String... hosts) {
+            Objects.requireNonNull(hosts, "hosts");
+            for (String host : hosts) {
+                Objects.requireNonNull(host, "host");
+                String name = DashboardHandler.hostName(host);
+                if (name.isEmpty() || !name.equals(host.strip().toLowerCase(Locale.ROOT))) {
+                    throw new IllegalArgumentException("an allowed host is a host name without a port, got '" + host + "'");
+                }
+                allowedHosts.add(name.contains(":") && !name.startsWith("[") ? "[" + name + "]" : name);
+            }
             return this;
         }
 

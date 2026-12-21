@@ -45,6 +45,7 @@ Job logs and progress bars are not shown yet: the job model does not record them
 | `port(int)` | `8000` | The port; `0` lets the system pick one, which `port()` returns. |
 | `contextPath(String)` | `/` | The path the dashboard is served under, such as `/milau/` behind a reverse proxy that forwards that path. |
 | `basicAuth(String, String)` | none | Requires HTTP basic authentication with this username and password, for the UI and the API. |
+| `allowedHosts(String...)` | none | Host names, without a port, that the dashboard answers for without basic authentication besides `localhost`, `127.0.0.1` and `[::1]`, such as the `Host` a reverse proxy on the same machine forwards. Ignored with basic authentication. |
 | `readOnly(boolean)` | `false` | Refuses every change. The UI hides the actions. |
 | `liveUpdateInterval(Duration)` | 2 s | How often the counts are read while a browser has the dashboard open. |
 | `jsonMapper(JsonMapper)` | `JacksonJsonMapper` | Writes the API's JSON and reads job arguments. |
@@ -55,6 +56,7 @@ Job logs and progress bars are not shown yet: the job model does not record them
 ## Security
 
 - **Only the local machine by default.** The dashboard listens on `127.0.0.1` without authentication, and anyone who reaches it can requeue and delete jobs. It logs a warning when it listens on another address without authentication.
+- **Host check without authentication.** Without basic authentication the dashboard answers only requests whose `Host` header names `localhost`, `127.0.0.1` or `[::1]` (on any port) or one of the `allowedHosts`, and refuses the rest with HTTP 421 and a JSON error. This stops DNS rebinding: a web page whose own host name is made to resolve to `127.0.0.1` would otherwise be same-origin with the dashboard and could read and change jobs through the visitor's browser. To reach an unauthenticated dashboard by another name, such as through a reverse proxy that forwards its own `Host`, list that name in `allowedHosts`. With basic authentication every host is answered, since the browser sends the credentials only to the origin they were given for.
 - **Basic authentication** guards the UI and the API with one username and password. The check takes the same time however much of the credentials match. Basic authentication sends the password with every request, so serve the dashboard over TLS, through a reverse proxy, when it is reached over a network.
 - **Read-only mode** refuses every change with HTTP 403, whoever asks.
 - **Cross-site requests.** Every request that changes something must carry the `X-Milau-Dashboard` header. A browser adds a custom header to a request for another site only after a CORS preflight, which the dashboard never grants, so another site cannot use a signed-in user's browser to change jobs.

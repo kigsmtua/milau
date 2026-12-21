@@ -64,6 +64,9 @@ public final class DashboardApi {
     /** How many times a change is tried when the job keeps changing under it. */
     private static final int MAX_TRIES = 3;
 
+    /** How many times a newest-first page is read when the number of jobs in its state keeps changing. */
+    private static final int NEWEST_PAGE_ATTEMPTS = 3;
+
     /** The order jobs are listed in. */
     public enum Order {
 
@@ -174,18 +177,24 @@ public final class DashboardApi {
             return jobPage(state, order, offset, limit, page.total(), page.items());
         }
         // Storage lists oldest first, so the newest page is read from the end of that order.
+        // The window depends on the total, so it is read again while jobs enter or leave the state.
         long total = storage.findByState(state, PageRequest.first(1)).total();
-        long end = total - offset;
-        if (end <= 0) {
-            return jobPage(state, order, offset, limit, total, List.of());
+        for (int attempt = 1; ; attempt++) {
+            long end = total - offset;
+            if (end <= 0) {
+                return jobPage(state, order, offset, limit, total, List.of());
+            }
+            long start = Math.max(0, end - limit);
+            if (start > Integer.MAX_VALUE) {
+                throw new DashboardApiException(DashboardApiException.Reason.BAD_REQUEST,
+                        "too many " + state + " jobs to list newest first from offset " + offset + "; list oldest first");
+            }
+            Page<Job> page = storage.findByState(state, new PageRequest((int) start, (int) (end - start)));
+            if (page.total() == total || attempt == NEWEST_PAGE_ATTEMPTS) {
+                return jobPage(state, order, offset, limit, page.total(), page.items().reversed());
+            }
+            total = page.total();
         }
-        long start = Math.max(0, end - limit);
-        if (start > Integer.MAX_VALUE) {
-            throw new DashboardApiException(DashboardApiException.Reason.BAD_REQUEST,
-                    "too many " + state + " jobs to list newest first from offset " + offset + "; list oldest first");
-        }
-        Page<Job> page = storage.findByState(state, new PageRequest((int) start, (int) (end - start)));
-        return jobPage(state, order, offset, limit, page.total(), page.items().reversed());
     }
 
     /**

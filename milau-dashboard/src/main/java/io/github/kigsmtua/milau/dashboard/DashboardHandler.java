@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,16 +62,36 @@ final class DashboardHandler implements HttpHandler {
     private final StaticAssets assets;
     private final LiveUpdates liveUpdates;
     private final String contextPath;
+    private final Set<String> allowedHosts;
     private final List<Route> routes;
 
-    DashboardHandler(
-            DashboardApi api, JsonMapper jsonMapper, StaticAssets assets, LiveUpdates liveUpdates, String contextPath) {
+    /**
+     * @param allowedHosts the host names a request's {@code Host} header may name, lowercase and
+     *     without a port; {@code null} to accept any, when basic authentication guards the dashboard
+     */
+    DashboardHandler(DashboardApi api, JsonMapper jsonMapper, StaticAssets assets, LiveUpdates liveUpdates,
+            String contextPath, Set<String> allowedHosts) {
         this.api = api;
         this.jsonMapper = jsonMapper;
         this.assets = assets;
         this.liveUpdates = liveUpdates;
         this.contextPath = contextPath;
+        this.allowedHosts = allowedHosts == null ? null : Set.copyOf(allowedHosts);
         this.routes = routes();
+    }
+
+    /**
+     * Returns the host part of a {@code Host} header or an allowed host: lowercase, without a port,
+     * with an IPv6 address in brackets.
+     */
+    static String hostName(String hostAndPort) {
+        String host = hostAndPort.strip().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[")) {
+            int close = host.indexOf(']');
+            return close < 0 ? host : host.substring(0, close + 1);
+        }
+        int colon = host.indexOf(':');
+        return colon < 0 || host.indexOf(':', colon + 1) >= 0 ? host : host.substring(0, colon);
     }
 
     @Override
@@ -81,6 +102,16 @@ final class DashboardHandler implements HttpHandler {
             headers.set("X-Frame-Options", "DENY");
             headers.set("Referrer-Policy", "no-referrer");
             headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+
+            if (allowedHosts != null) {
+                String host = exchange.getRequestHeaders().getFirst("Host");
+                if (host == null || !allowedHosts.contains(hostName(host))) {
+                    sendError(exchange, 421, "this dashboard does not answer for host '"
+                            + Objects.requireNonNullElse(host, "") + "'; add it with allowedHosts or turn on basic"
+                            + " authentication");
+                    return;
+                }
+            }
 
             String rawPath = exchange.getRequestURI().getRawPath();
             if (!rawPath.startsWith(contextPath)) {

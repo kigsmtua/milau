@@ -15,8 +15,12 @@ import io.github.kigsmtua.milau.core.storage.PageRequest;
 import io.github.kigsmtua.milau.core.storage.ServerInfo;
 import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
 import io.github.kigsmtua.milau.testing.TestJobs;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -265,6 +269,46 @@ class MilauDashboardTest {
     }
 
     @Test
+    void withoutAuthenticationARequestForAForeignHostIsRefused() throws Exception {
+        Job failed = failedJob();
+        start(MilauDashboard.builder(storage));
+
+        RawResponse refused = rawRequest("GET", "api/v1/jobs/" + failed.id(), "attacker.example:8000", Map.of());
+        assertThat(refused.statusCode()).isEqualTo(421);
+        assertThat(refused.contentType()).isEqualTo("application/json; charset=utf-8");
+        assertThat(map(json.fromJson(refused.body(), Map.class)).get("error").toString()).contains("attacker.example:8000", "allowedHosts");
+        assertThat(rawRequest("POST", "api/v1/jobs/" + failed.id() + "/requeue", "attacker.example",
+                Map.of(DashboardHandler.CSRF_HEADER, "1")).statusCode()).isEqualTo(421);
+        assertThat(rawRequest("GET", "", "127.0.0.1.attacker.example", Map.of()).statusCode()).isEqualTo(421);
+        assertThat(rawRequest("GET", "api/v1/overview", null, Map.of()).statusCode()).isBetween(400, 499);
+        assertThat(storage.find(failed.id()).orElseThrow().state()).isEqualTo(JobState.FAILED);
+    }
+
+    @Test
+    void withoutAuthenticationLoopbackAndAllowedHostsAreAnswered() throws Exception {
+        start(MilauDashboard.builder(storage).allowedHosts("Milau.Internal", "::2"));
+
+        for (String host : List.of("localhost", "localhost:8000", "LOCALHOST", "127.0.0.1", "127.0.0.1:9",
+                "[::1]", "[::1]:8000", "milau.internal", "milau.internal:443", "[::2]:80")) {
+            assertThat(rawRequest("GET", "api/v1/overview", host, Map.of()).statusCode()).as(host).isEqualTo(200);
+        }
+        assertThat(rawRequest("GET", "api/v1/overview", "other.internal", Map.of()).statusCode()).isEqualTo(421);
+        assertThatThrownBy(() -> MilauDashboard.builder(storage).allowedHosts("milau.internal:8080"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MilauDashboard.builder(storage).allowedHosts(" "))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void withBasicAuthenticationAnyHostIsAnswered() throws Exception {
+        start(MilauDashboard.builder(storage).basicAuth("admin", "s3cret"));
+
+        assertThat(rawRequest("GET", "api/v1/overview", "attacker.example", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(rawRequest("GET", "api/v1/overview", "dashboard.example",
+                Map.of("Authorization", basic("admin", "s3cret"))).statusCode()).isEqualTo(200);
+    }
+
+    @Test
     void readOnlyModeRefusesChanges() throws Exception {
         Job failed = failedJob();
         start(MilauDashboard.builder(storage).readOnly(true));
@@ -367,6 +411,43 @@ class MilauDashboardTest {
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws IOException, InterruptedException {
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * Sends a request over a plain socket, since the JDK's HTTP client does not let a request name
+     * its own {@code Host}; a {@code null} host sends none.
+     */
+    private RawResponse rawRequest(String method, String path, String host, Map<String, String> headers)
+            throws IOException {
+        URI uri = dashboard.uri().resolve(path);
+        try (var socket = new Socket(uri.getHost(), uri.getPort())) {
+            socket.setSoTimeout(10_000);
+            var request = new StringBuilder(method + " " + uri.getRawPath() + " HTTP/1.1\r\n");
+            if (host != null) {
+                request.append("Host: ").append(host).append("\r\n");
+            }
+            headers.forEach((name, value) -> request.append(name).append(": ").append(value).append("\r\n"));
+            request.append("Content-Length: 0\r\nConnection: close\r\n\r\n");
+            OutputStream out = socket.getOutputStream();
+            out.write(request.toString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            var in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            int status = Integer.parseInt(in.readLine().split(" ")[1]);
+            String contentType = null;
+            for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
+                if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-type:")) {
+                    contentType = line.substring(line.indexOf(':') + 1).strip();
+                }
+            }
+            var body = new StringBuilder();
+            for (int c = in.read(); c >= 0; c = in.read()) {
+                body.append((char) c);
+            }
+            return new RawResponse(status, contentType, body.toString());
+        }
+    }
+
+    private record RawResponse(int statusCode, String contentType, String body) {
     }
 
     private Map<String, Object> json(HttpResponse<String> response) {

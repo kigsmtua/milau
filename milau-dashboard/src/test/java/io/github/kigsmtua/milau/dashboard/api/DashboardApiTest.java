@@ -98,6 +98,27 @@ class DashboardApiTest {
     }
 
     @Test
+    void aNewestPageIsReadAgainWhenJobsLeaveTheStateBetweenReads() {
+        List<Job> jobs = enqueue(10);
+        // Two of the oldest jobs are claimed right after the API counts the ENQUEUED jobs.
+        var reads = new int[1];
+        JobStorage busy = (JobStorage) Proxy.newProxyInstance(JobStorage.class.getClassLoader(),
+                new Class<?>[] {JobStorage.class}, (_, method, args) -> {
+                    Object result = invoke(storage, method, args);
+                    if (method.getName().equals("findByState") && reads[0]++ == 0) {
+                        storage.claim(new ClaimRequest("default", "worker-1", 2, Duration.ofMinutes(5)));
+                    }
+                    return result;
+                });
+
+        JobPage page = new DashboardApi(busy, new JacksonJsonMapper(), clock, false)
+                .jobs(JobState.ENQUEUED, 0, 3, DashboardApi.Order.NEWEST);
+
+        assertThat(ids(page)).containsExactly(id(jobs, 9), id(jobs, 8), id(jobs, 7));
+        assertThat(page.total()).isEqualTo(8);
+    }
+
+    @Test
     void jobsCanBeListedOldestFirst() {
         List<Job> jobs = enqueue(3);
 
