@@ -21,7 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Collects what one attempt of a job logs and reports, and stores it in batches. Writing only adds to
+ * Collects what one run of a job logs and reports, and stores it in batches. Writing only adds to
  * memory. The first write after a store starts a virtual thread that stores everything written within
  * the next {@link #STORE_INTERVAL}, so a job costs storage at most a few calls a second however much
  * it logs, and none when it logs nothing.

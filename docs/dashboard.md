@@ -120,7 +120,7 @@ event: job
 data: {"id":"01a2...","state":"PROCESSING","version":2,"progress":{"done":2750,"total":12480,"percent":22,"at":"..."},"lines":[{"sequence":15,"attempt":1,"at":"...","level":"INFO","message":"..."}]}
 ```
 
-A followed job is read once per `liveUpdateInterval` for each stream that follows it.
+Each stream that follows a job reads it at least once per `liveUpdateInterval`, or every 15 seconds if the interval is longer.
 
 However many browsers listen, the dashboard reads the counts once per `liveUpdateInterval`, on one virtual thread, and not at all while nobody listens. The counts are read in parallel, one virtual thread per state. Behind nginx, the stream's `X-Accel-Buffering: no` header turns off buffering for it.
 

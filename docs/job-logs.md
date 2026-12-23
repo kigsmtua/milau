@@ -43,7 +43,7 @@ To send a class's existing logging to both, wrap its logger:
 private static final Logger log = JobLoggers.tee(LoggerFactory.getLogger(Mailer.class));
 ```
 
-Everything goes to the application's log as before. A line written on a thread that runs a job goes to that job's log too. The levels the application's logger has turned on apply to both.
+Everything goes to the application's log as before. A line written on a thread that runs a job goes to that job's log too. The levels the application's logger has turned on apply to both, except that `TRACE` never goes to the job's log.
 
 Milau does not capture loggers that are not wrapped, such as those of libraries the job calls.
 
@@ -54,7 +54,7 @@ Milau does not capture loggers that are not wrapped, such as those of libraries 
 | `context.progress(done, total)` | The percentage, rounded down, with "`done` of `total`" |
 | `context.progress(percent)` | The percentage, 0 to 100 |
 
-Each report replaces the one before. Progress belongs to an attempt: when a job is retried, its bar is gone until the new attempt reports. The same goes for a job that a stopping server hands back and another server starts again. Progress says nothing about the outcome, so a job may succeed without ever reaching 100%.
+Each report replaces the one before. Progress belongs to one run of the job: when a job is retried, its bar is gone until the new attempt reports. The same goes for a job that a stopping server hands back and another server starts again. Progress says nothing about the outcome, so a job may succeed without ever reaching 100%.
 
 ## Limits
 
