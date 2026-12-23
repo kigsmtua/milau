@@ -1,6 +1,8 @@
 package io.github.kigsmtua.milau.core.json;
 
 import io.github.kigsmtua.milau.core.job.JobFailure;
+import io.github.kigsmtua.milau.core.job.JobLogLevel;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.StateChange;
 import java.time.Instant;
@@ -11,8 +13,8 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * The JSON that storage providers keep beside a job's other fields: its state history, its metadata
- * and lists of strings such as its labels. Every provider writes them the same way, so the stored
+ * The JSON that storage providers keep beside a job's other fields: its state history, its metadata,
+ * lists of strings such as its labels and, where a store has no columns for them, its log lines. Every provider writes them the same way, so the stored
  * form is the same whichever store holds the job.
  *
  * <p>The history is an array of objects, oldest first. Each has {@code state} and {@code at} (an
@@ -28,6 +30,7 @@ import java.util.Objects;
  * </pre>
  *
  * <p>Metadata is an object mapping strings to strings, and a list of strings is an array of strings.
+ * A log line is an object with {@code attempt}, {@code at}, {@code level} and {@code message}.
  * Every read method throws {@link IllegalArgumentException} for JSON of the wrong shape.
  */
 public final class JobRecordJson {
@@ -175,6 +178,37 @@ public final class JobRecordJson {
         return strings;
     }
 
+    /**
+     * Writes a log line, without its sequence, which the store keeps by the line's position.
+     *
+     * @param line the line
+     * @return a JSON object
+     */
+    public String writeLogLine(JobLogLine line) {
+        var object = new LinkedHashMap<String, Object>();
+        object.put("attempt", line.attempt());
+        object.put("at", line.at().toString());
+        object.put("level", line.level().name());
+        object.put("message", line.message());
+        return mapper.toJson(object);
+    }
+
+    /**
+     * Reads a log line written by {@link #writeLogLine}.
+     *
+     * @param sequence the line's number in the job's log
+     * @param json a JSON object
+     * @return the line
+     * @throws IllegalArgumentException if the JSON is not a log line
+     */
+    public JobLogLine readLogLine(long sequence, String json) {
+        if (!(mapper.fromJson(json, Object.class) instanceof Map<?, ?> object)) {
+            throw new IllegalArgumentException("a log line must be a JSON object");
+        }
+        return new JobLogLine(sequence, integer(object, "attempt"), instant(object, "at"),
+                JobLogLevel.valueOf(string(object, "level")), string(object, "message"));
+    }
+
     private static JobFailure failure(Map<?, ?> entry) {
         if (!(entry.get("failure") instanceof Map<?, ?> failure)) {
             throw new IllegalArgumentException("a FAILED history entry needs a failure object");
@@ -184,7 +218,7 @@ public final class JobRecordJson {
 
     private static String string(Map<?, ?> object, String name) {
         if (!(object.get(name) instanceof String value)) {
-            throw new IllegalArgumentException("history field " + name + " must be a string");
+            throw new IllegalArgumentException("field " + name + " must be a string");
         }
         return value;
     }
@@ -195,7 +229,7 @@ public final class JobRecordJson {
 
     private static int integer(Map<?, ?> object, String name) {
         if (!(object.get(name) instanceof Number value)) {
-            throw new IllegalArgumentException("history field " + name + " must be a number");
+            throw new IllegalArgumentException("field " + name + " must be a number");
         }
         return Math.toIntExact(value.longValue());
     }

@@ -106,19 +106,31 @@ public final class JobHandlerRegistry {
         }
 
         /**
-         * Reads the job's args into the request class and runs the handler.
+         * Reads the job's args into the request class and runs the handler, discarding what it logs.
          *
          * @param job the job to run, of this registration's type
          * @param jsonMapper reads the args
          * @throws Exception whatever the handler throws
          */
         public void run(Job job, JsonMapper jsonMapper) throws Exception {
+            run(job, JobContext.of(job), jsonMapper);
+        }
+
+        /**
+         * Reads the job's args into the request class and runs the handler.
+         *
+         * @param job the job to run, of this registration's type
+         * @param context the context the handler gets
+         * @param jsonMapper reads the args
+         * @throws Exception whatever the handler throws
+         */
+        public void run(Job job, JobContext context, JsonMapper jsonMapper) throws Exception {
             if (!type.equals(job.type())) {
                 throw new IllegalArgumentException(
                         "job " + job.id() + " has type " + job.type() + ", not " + type);
             }
             R request = jsonMapper.fromJson(job.args(), requestType);
-            handler.handle(request, JobContext.of(job));
+            handler.handle(request, context);
         }
     }
 

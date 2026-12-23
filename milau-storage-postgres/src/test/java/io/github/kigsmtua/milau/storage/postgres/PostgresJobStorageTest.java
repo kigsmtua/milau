@@ -91,10 +91,11 @@ class PostgresJobStorageTest {
             assertThat(appliedMigrations(schema)).containsExactly(
                     Map.entry(1, SchemaMigrations.MIGRATIONS.get(0).checksum()),
                     Map.entry(2, SchemaMigrations.MIGRATIONS.get(1).checksum()),
-                    Map.entry(3, SchemaMigrations.MIGRATIONS.get(2).checksum()));
+                    Map.entry(3, SchemaMigrations.MIGRATIONS.get(2).checksum()),
+                    Map.entry(4, SchemaMigrations.MIGRATIONS.get(3).checksum()));
             assertThat(tables(schema)).containsExactlyInAnyOrder(
                     "milau_jobs", "milau_servers", "milau_master", "milau_recurring_jobs", "milau_recurring_runs",
-                    "milau_schema_migrations");
+                    "milau_job_output", "milau_job_logs", "milau_schema_migrations");
         }
 
         @Test

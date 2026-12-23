@@ -1,5 +1,5 @@
--- Removes for good up to limit jobs that entered a final state by cutoff, oldest first, and the
--- record of the recurring job slot a removed job was the run of.
+-- Removes for good up to limit jobs that entered a final state by cutoff, oldest first, their logs and
+-- the record of the recurring job slot a removed job was the run of.
 -- KEYS[1]: the state's ended set. ARGV: prefix, cutoff, limit. Returns how many were removed.
 local ids = redis.call('ZRANGE', KEYS[1], '-inf', ARGV[2], 'BYSCORE', 'LIMIT', 0, tonumber(ARGV[3]))
 for _, id in ipairs(ids) do
@@ -10,7 +10,7 @@ for _, id in ipairs(ids) do
     else
         redis.call('ZREM', KEYS[1], id)
     end
-    redis.call('DEL', key)
+    redis.call('DEL', key, P .. 'job-log:' .. id)
     if f[3] and f[3] ~= '' then
         local runs = P .. 'recurring-runs:' .. f[3]
         if redis.call('HGET', runs, f[4]) == id then

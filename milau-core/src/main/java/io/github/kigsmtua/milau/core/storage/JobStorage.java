@@ -3,6 +3,8 @@ package io.github.kigsmtua.milau.core.storage;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +32,9 @@ import java.util.Optional;
  *       time line.
  *   <li><b>One master.</b> {@link #acquireMaster} is atomic: at most one server holds a valid
  *       master lease at any time.
+ *   <li><b>Logs and progress</b> are kept beside the job, not in it: writing them neither checks nor
+ *       changes the job's version, so a job can log while its lease is renewed. They are bounded, and
+ *       go when the job is purged.
  *   <li>A missing job makes a write throw {@link JobNotFoundException}.
  *   <li>Implementations are thread-safe.
  * </ul>
@@ -182,7 +187,8 @@ public interface JobStorage {
 
     /**
      * Removes jobs for good: up to {@code limit} jobs in {@code state} whose last state change is at
-     * least {@code olderThan} ago. This is retention, not a state move; a removed job is gone.
+     * least {@code olderThan} ago, with their logs and progress. This is retention, not a state move; a
+     * removed job is gone.
      *
      * @param state {@link JobState#SUCCEEDED}, {@link JobState#FAILED} or {@link JobState#DELETED}
      * @param olderThan how long ago the job must have entered its state; not negative
@@ -191,6 +197,51 @@ public interface JobStorage {
      * @throws IllegalArgumentException if {@code state} is one a job can still run from
      */
     int purge(JobState state, Duration olderThan, int limit);
+
+    // ---------------------------------------------------------------- logs and progress
+
+    /**
+     * Adds lines to the end of a job's log, numbering them on from the last line ever added. The job
+     * keeps its latest {@value io.github.kigsmtua.milau.core.job.JobConstraints#MAX_LOG_LINES} lines;
+     * older ones are dropped. The call is atomic: concurrent calls for one job neither share numbers
+     * nor interleave their lines.
+     *
+     * @param id the job's id
+     * @param lines the lines, oldest first, at most
+     *     {@value io.github.kigsmtua.milau.core.job.JobConstraints#MAX_LOG_LINES}; their sequence is
+     *     ignored
+     * @throws JobNotFoundException if there is no such job
+     * @throws IllegalArgumentException if there are too many lines
+     */
+    void appendLog(JobId id, List<JobLogLine> lines);
+
+    /**
+     * Reads a job's log, oldest line first.
+     *
+     * @param id the job's id
+     * @param afterSequence reads only lines numbered higher; 0 reads from the oldest line kept
+     * @param limit the most lines to return, from 1 to {@link PageRequest#MAX_LIMIT}
+     * @return the lines with their sequence; none if the job has no such lines or does not exist
+     */
+    List<JobLogLine> findLog(JobId id, long afterSequence, int limit);
+
+    /**
+     * Stores a job's progress in place of what was stored before. Progress of an earlier attempt than
+     * the one stored is ignored, so a worker that lost the job cannot overwrite its successor's.
+     *
+     * @param id the job's id
+     * @param progress the progress
+     * @throws JobNotFoundException if there is no such job
+     */
+    void saveProgress(JobId id, JobProgress progress);
+
+    /**
+     * Reads the progress a job last reported, whichever attempt reported it.
+     *
+     * @param id the job's id
+     * @return the progress, or empty if the job reported none or does not exist
+     */
+    Optional<JobProgress> findProgress(JobId id);
 
     // ---------------------------------------------------------------- background job servers
 

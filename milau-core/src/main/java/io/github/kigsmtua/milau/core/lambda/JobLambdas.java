@@ -1,6 +1,7 @@
 package io.github.kigsmtua.milau.core.lambda;
 
 import io.github.kigsmtua.milau.core.client.IocJobLambda;
+import io.github.kigsmtua.milau.core.client.JobContext;
 import io.github.kigsmtua.milau.core.client.JobLambda;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapperException;
@@ -58,6 +59,10 @@ public final class JobLambdas {
         var arguments = new ArrayList<String>();
         for (int i = 0; i < parameters.length; i++) {
             Object value = values.get(i);
+            if (parameters[i] == JobContext.class && value != null) {
+                throw new UnsupportedJobLambdaException("argument " + (i + 1) + " of " + target
+                        + " is a JobContext, which only a running job has; pass null, and the server supplies it");
+            }
             String argumentType = JvmTypes.argumentType(parameters[i], value);
             String what = "argument " + (i + 1) + " of " + target + " ("
                     + (value == null ? "null" : "a " + value.getClass().getName()) + ")";

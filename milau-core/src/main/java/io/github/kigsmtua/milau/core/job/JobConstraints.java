@@ -52,6 +52,12 @@ public final class JobConstraints {
     /** The longest allowed lease owner. */
     public static final int MAX_OWNER_LENGTH = 128;
 
+    /** The most log lines kept per job; when a job writes more, the oldest are dropped. */
+    public static final int MAX_LOG_LINES = 1000;
+
+    /** The longest log message kept; a longer one is cut. */
+    public static final int MAX_LOG_MESSAGE_LENGTH = 2000;
+
     /** The longest allowed recurring job id. */
     public static final int MAX_RECURRING_JOB_ID_LENGTH = 128;
 
