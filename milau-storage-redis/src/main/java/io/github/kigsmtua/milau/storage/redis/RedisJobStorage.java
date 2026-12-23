@@ -484,7 +484,7 @@ public final class RedisJobStorage implements RecurringJobStorage {
         Objects.requireNonNull(progress, "progress");
         requireFound(id, call("store the progress of job " + id,
                 () -> number(Scripts.SAVE_PROGRESS.run(redis, List.of(keys.job(id)), List.of(
-                        keys.prefix(), Integer.toString(progress.attempt()), Long.toString(progress.done()),
+                        keys.prefix(), Integer.toString(progress.run()), Long.toString(progress.done()),
                         Long.toString(progress.total()), micros(progress.at()))))));
     }
 
@@ -493,7 +493,7 @@ public final class RedisJobStorage implements RecurringJobStorage {
         Objects.requireNonNull(id, "id");
         return call("read the progress of job " + id, () -> {
             List<String> fields = redis.hmget(
-                    keys.job(id), "progress_attempt", "progress_done", "progress_total", "progress_at");
+                    keys.job(id), "progress_run", "progress_done", "progress_total", "progress_at");
             return fields.getFirst() == null
                     ? Optional.empty()
                     : Optional.of(new JobProgress(Integer.parseInt(fields.get(0)), Long.parseLong(fields.get(1)),

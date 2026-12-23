@@ -28,7 +28,7 @@ import java.util.Optional;
  *                                        microseconds; ready_at is empty when the job never will be
  * run_of, run_slot                       for the run of a recurring job: its id and slot
  * log_sequence                           how many lines were ever added to the job's log
- * progress_attempt, progress_done,       the progress last reported, by which attempt and when, in epoch
+ * progress_run, progress_done,           the progress last reported, by which run and when, in epoch
  * progress_total, progress_at            microseconds; missing until the job reports any
  * staged                                 1 while a large {@code createAll} has stored but not yet
  *                                        published the job

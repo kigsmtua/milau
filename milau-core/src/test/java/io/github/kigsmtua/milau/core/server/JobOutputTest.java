@@ -85,7 +85,7 @@ class JobOutputTest {
                 JobLogLine::level, JobLogLine::message).containsExactly(
                 org.assertj.core.groups.Tuple.tuple(1L, 1, JobLogLevel.INFO, "one"),
                 org.assertj.core.groups.Tuple.tuple(2L, 1, JobLogLevel.ERROR, "two"));
-        assertThat(progress(id)).isEqualTo("3/7 by attempt 1");
+        assertThat(progress(id)).isEqualTo("3/7 by run 1");
     }
 
     @Test
@@ -118,7 +118,7 @@ class JobOutputTest {
 
         assertThat(messages(storage, id)).containsExactly("attempt 1", "attempt 2");
         assertThat(storage.findLog(id, 0, 10)).extracting(JobLogLine::attempt).containsExactly(1, 2);
-        assertThat(progress(id)).isEqualTo("2/2 by attempt 2");
+        assertThat(progress(id)).isEqualTo("2/2 by run 2");
     }
 
     @Test
@@ -134,11 +134,11 @@ class JobOutputTest {
         for (JobId id : List.of(parameter, service)) {
             awaitState(id, JobState.SUCCEEDED);
             assertThat(messages(storage, id)).containsExactly("importing customers.csv");
-            assertThat(progress(id)).isEqualTo("1/4 by attempt 1");
+            assertThat(progress(id)).isEqualTo("1/4 by run 1");
         }
         awaitState(current, JobState.SUCCEEDED);
         assertThat(messages(storage, current)).containsExactly("static");
-        assertThat(progress(current)).isEqualTo("50/100 by attempt 1");
+        assertThat(progress(current)).isEqualTo("50/100 by run 1");
     }
 
     @Test
@@ -235,7 +235,7 @@ class JobOutputTest {
 
     private String progress(JobId id) {
         JobProgress progress = storage.findProgress(id).orElseThrow();
-        return progress.done() + "/" + progress.total() + " by attempt " + progress.attempt();
+        return progress.done() + "/" + progress.total() + " by run " + progress.run();
     }
 
     private static List<String> messages(JobStorage storage, JobId id) {

@@ -1147,9 +1147,9 @@ public abstract class JobStorageConformanceTest {
         assertThat(storage.findLog(id, 0, 10)).extracting(JobLogLine::message).containsExactlyElementsOf(messages);
     }
 
-    /** Progress is replaced by later progress, but never by an earlier attempt's. */
+    /** Progress is replaced by later progress, but never by an earlier run's. */
     @Test
-    public void saveProgressKeepsTheLatestAttemptsProgress() {
+    public void saveProgressKeepsTheLatestRunsProgress() {
         JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
         assertThat(storage.findProgress(id)).isEmpty();
         var first = new JobProgress(1, 3, Long.MAX_VALUE, START.plusNanos(1_234_567));
@@ -1165,6 +1165,23 @@ public abstract class JobStorageConformanceTest {
 
         storage.appendLog(id, logLines(1));
         assertThat(storage.findProgress(id)).as("a log line leaves progress alone").contains(third);
+    }
+
+    /** The run a job was released from cannot overwrite the progress of the next, though both are the same attempt. */
+    @Test
+    public void saveProgressIgnoresTheRunAJobWasReleasedFrom() {
+        createEnqueued(1);
+        Job first = claimOne("worker-1");
+        storage.saveProgress(first.id(), new JobProgress(first.run(), 8, 10, START));
+        storage.release(first, "server stopped");
+        Job second = claimOne("worker-2");
+        assertThat(second.attempt()).isEqualTo(first.attempt());
+        var current = new JobProgress(second.run(), 1, 10, START);
+
+        storage.saveProgress(second.id(), current);
+        storage.saveProgress(first.id(), new JobProgress(first.run(), 9, 10, START.plusSeconds(1)));
+
+        assertThat(storage.findProgress(second.id())).contains(current);
     }
 
     /** Writing logs and progress leaves the job and its version alone, so a lease holder's writes go on. */

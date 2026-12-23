@@ -66,7 +66,7 @@ Version 4 adds [job logs and progress](job-logs.md):
 
 | Object | Holds |
 |---|---|
-| `milau_job_output` | One row per job that logged or reported progress: `job_id`, `last_log_sequence`, and `progress_attempt`, `progress_done`, `progress_total` and `progress_at`. It is apart from `milau_jobs`, so logging never rewrites the job's row. |
+| `milau_job_output` | One row per job that logged or reported progress: `job_id`, `last_log_sequence`, and `progress_run`, `progress_done`, `progress_total` and `progress_at`. It is apart from `milau_jobs`, so logging never rewrites the job's row. |
 | `milau_job_logs` | One row per line kept: `job_id`, `sequence`, `attempt`, `logged_at`, `level` and `message`, with the primary key `(job_id, sequence)`. |
 
 Rows of both go when their job is deleted.

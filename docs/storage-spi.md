@@ -27,7 +27,7 @@ A running job's [log and progress](job-logs.md) are stored beside it:
 |---|---|
 | `appendLog(id, lines)` | Adds up to 1000 lines to the end of a job's log, numbering them on from the last line ever added. Keeps the job's latest 1000 lines. An unknown job fails with `JobNotFoundException`. |
 | `findLog(id, afterSequence, limit)` | Reads the lines numbered after `afterSequence`, oldest first. |
-| `saveProgress(id, progress)` | Replaces the job's progress, unless the stored one is a later attempt's. An unknown job fails with `JobNotFoundException`. |
+| `saveProgress(id, progress)` | Replaces the job's progress, unless the stored one is a later run's. `Job.run()` numbers the runs: it goes up with every claim, even after a `release`, which takes the attempt back. An unknown job fails with `JobNotFoundException`. |
 | `findProgress(id)` | Reads the progress last stored. |
 
 [Background job servers](background-job-server.md) also coordinate through storage:

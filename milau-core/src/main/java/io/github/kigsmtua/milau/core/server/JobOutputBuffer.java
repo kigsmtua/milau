@@ -42,6 +42,7 @@ final class JobOutputBuffer implements JobOutput {
     private final JobStorage storage;
     private final JobId jobId;
     private final int attempt;
+    private final int run;
     private final Clock clock;
     private final Executor executor;
 
@@ -61,6 +62,7 @@ final class JobOutputBuffer implements JobOutput {
         this.storage = storage;
         this.jobId = job.id();
         this.attempt = job.attempt();
+        this.run = job.run();
         this.clock = clock;
         this.executor = executor;
     }
@@ -84,7 +86,7 @@ final class JobOutputBuffer implements JobOutput {
         lock.lock();
         try {
             if (!closed) {
-                progress = new JobProgress(attempt, done, total, clock.instant());
+                progress = new JobProgress(run, done, total, clock.instant());
                 scheduleStore();
             }
         } finally {

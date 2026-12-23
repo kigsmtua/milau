@@ -48,13 +48,13 @@ final class JobOutputTable {
         selectLines = "select sequence, attempt, logged_at, level, message from " + logs
                 + " where job_id = ? and sequence > ? order by sequence limit ?";
         upsertProgress = "insert into " + output
-                + " as o (job_id, progress_attempt, progress_done, progress_total, progress_at)"
+                + " as o (job_id, progress_run, progress_done, progress_total, progress_at)"
                 + " select id, ?, ?, ?, ? from " + jobs + " where id = ? on conflict (job_id) do update"
-                + " set progress_attempt = excluded.progress_attempt, progress_done = excluded.progress_done,"
+                + " set progress_run = excluded.progress_run, progress_done = excluded.progress_done,"
                 + " progress_total = excluded.progress_total, progress_at = excluded.progress_at"
-                + " where o.progress_attempt is null or o.progress_attempt <= excluded.progress_attempt";
-        selectProgress = "select progress_attempt, progress_done, progress_total, progress_at from " + output
-                + " where job_id = ? and progress_attempt is not null";
+                + " where o.progress_run is null or o.progress_run <= excluded.progress_run";
+        selectProgress = "select progress_run, progress_done, progress_total, progress_at from " + output
+                + " where job_id = ? and progress_run is not null";
     }
 
     /**
@@ -126,12 +126,12 @@ final class JobOutputTable {
 
     void saveProgress(Connection connection, JobId id, JobProgress progress) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(upsertProgress)) {
-            statement.setInt(1, progress.attempt());
+            statement.setInt(1, progress.run());
             statement.setLong(2, progress.done());
             statement.setLong(3, progress.total());
             statement.setObject(4, Sql.timestamp(progress.at()));
             statement.setObject(5, id.value());
-            // Nothing is written for a missing job, and for progress a later attempt has replaced.
+            // Nothing is written for a missing job, and for progress a later run has replaced.
             if (statement.executeUpdate() == 0 && !exists(connection, id)) {
                 throw new JobNotFoundException(id);
             }

@@ -82,7 +82,7 @@ Every path is under `<context path>api/v1/`. Answers are JSON, with times as ISO
 | `GET info` | `{apiVersion, readOnly, recurringJobs, user}`: whether the dashboard is read-only, whether the storage keeps recurring jobs, and the signed-in user or `null` |
 | `GET overview` | `{at, jobs: {SCHEDULED: n, ENQUEUED: n, ...}, servers, recurringJobs}`; `recurringJobs` is `null` when the storage keeps none |
 | `GET jobs?state=FAILED&offset=0&limit=20&order=newest` | One page of the jobs in a state: `{state, order, offset, limit, total, items}`. `state` is required; `order` is `newest` (the default) or `oldest`, by creation; `limit` is 1 to 1000, default 20 |
-| `GET jobs/{id}` | The job's detail: `{job, args, metadata, version, leaseExpiresAt, progress, history, canRequeue, canDelete}`. `progress` is `{done, total, percent, at}`, or `null` if the latest attempt reported none |
+| `GET jobs/{id}` | The job's detail: `{job, args, metadata, version, leaseExpiresAt, progress, history, canRequeue, canDelete}`. `progress` is `{done, total, percent, at}`, or `null` if the latest run reported none or the job is `SCHEDULED` or `ENQUEUED` |
 | `GET jobs/{id}/log?after=0&limit=1000` | The job's log, oldest line first: `{jobId, lines}`, each line `{sequence, attempt, at, level, message}`. `after` skips the lines up to that sequence; `limit` is 1 to 1000, default 1000, which is every line a job keeps |
 | `POST jobs/{id}/requeue` | Moves a SCHEDULED, SUCCEEDED, FAILED or DELETED job to ENQUEUED and answers its detail |
 | `DELETE jobs/{id}` | Moves a job that is not DELETED to DELETED and answers its detail. A PROCESSING job's server stops it at its next lease renewal |

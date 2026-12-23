@@ -497,10 +497,13 @@ public final class DashboardApi {
                 !readOnly && JobAction.DELETE.refusal(job) == null);
     }
 
-    /** The progress of the job's latest attempt; an earlier attempt's says nothing about this one. */
+    /** The progress of the job's latest run, or {@code null} if it reported none or the job waits to run again. */
     private ProgressView progress(Job job) {
+        if (job.state() == JobState.SCHEDULED || job.state() == JobState.ENQUEUED) {
+            return null;
+        }
         return storage.findProgress(job.id())
-                .filter(progress -> progress.attempt() == job.attempt())
+                .filter(progress -> progress.run() == job.run())
                 .map(ProgressView::of)
                 .orElse(null);
     }

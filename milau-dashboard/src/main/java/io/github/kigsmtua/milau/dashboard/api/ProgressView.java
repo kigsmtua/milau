@@ -3,7 +3,7 @@ package io.github.kigsmtua.milau.dashboard.api;
 import io.github.kigsmtua.milau.core.job.JobProgress;
 
 /**
- * How far a job's latest attempt has got.
+ * How far a job's latest run has got.
  *
  * @param done how much is done, from 0 to {@code total}
  * @param total how much there is to do; 100 for a job that reports a percentage

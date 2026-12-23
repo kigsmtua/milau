@@ -11,7 +11,8 @@ import java.util.Map;
  * @param metadata the job's metadata
  * @param version the job's storage version
  * @param leaseExpiresAt when a PROCESSING job's lease runs out, otherwise {@code null}
- * @param progress how far the job's latest attempt has got, or {@code null} if it reported nothing
+ * @param progress how far the job's latest run has got, or {@code null} if it reported nothing or the job
+ *     waits to run
  * @param history every state the job has been in, oldest first
  * @param canRequeue whether {@link DashboardApi#requeue} would accept the job in its current state
  * @param canDelete whether {@link DashboardApi#delete} would accept the job in its current state

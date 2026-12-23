@@ -54,7 +54,7 @@ Milau does not capture loggers that are not wrapped, such as those of libraries 
 | `context.progress(done, total)` | The percentage, rounded down, with "`done` of `total`" |
 | `context.progress(percent)` | The percentage, 0 to 100 |
 
-Each report replaces the one before. Progress belongs to an attempt: when a job is retried, its bar is gone until the new attempt reports. Progress says nothing about the outcome, so a job may succeed without ever reaching 100%.
+Each report replaces the one before. Progress belongs to an attempt: when a job is retried, its bar is gone until the new attempt reports. The same goes for a job that a stopping server hands back and another server starts again. Progress says nothing about the outcome, so a job may succeed without ever reaching 100%.
 
 ## Limits
 

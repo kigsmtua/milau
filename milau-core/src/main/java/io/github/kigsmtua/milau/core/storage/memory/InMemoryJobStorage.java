@@ -98,7 +98,7 @@ public final class InMemoryJobStorage implements RecurringJobStorage {
         }
 
         Output report(JobProgress newProgress) {
-            return progress != null && progress.attempt() > newProgress.attempt()
+            return progress != null && progress.run() > newProgress.run()
                     ? this
                     : new Output(lastSequence, lines, newProgress);
         }

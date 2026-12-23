@@ -11,14 +11,15 @@ create table milau_job_output (
     -- The number of the last line ever added to the job's log. Updating it locks the row, so
     -- concurrent writers number their lines one after the other.
     last_log_sequence bigint      not null default 0,
-    -- The progress last reported, by which attempt and when; null until the job reports any.
-    progress_attempt  integer,
+    -- The progress last reported, by which run (claim) of the job and when; null until
+    -- the job reports any.
+    progress_run      integer,
     progress_done     bigint,
     progress_total    bigint,
     progress_at       timestamptz,
 
     constraint milau_job_output_progress_check
-        check (num_nulls(progress_attempt, progress_done, progress_total, progress_at) in (0, 4)),
+        check (num_nulls(progress_run, progress_done, progress_total, progress_at) in (0, 4)),
     constraint milau_job_output_done_check check (progress_done between 0 and progress_total)
 );
 

@@ -226,8 +226,9 @@ public interface JobStorage {
     List<JobLogLine> findLog(JobId id, long afterSequence, int limit);
 
     /**
-     * Stores a job's progress in place of what was stored before. Progress of an earlier attempt than
-     * the one stored is ignored, so a worker that lost the job cannot overwrite its successor's.
+     * Stores a job's progress in place of what was stored before. Progress of an earlier
+     * {@linkplain Job#run run} than the one stored is ignored, so a worker that lost the job cannot
+     * overwrite its successor's.
      *
      * @param id the job's id
      * @param progress the progress
@@ -236,7 +237,7 @@ public interface JobStorage {
     void saveProgress(JobId id, JobProgress progress);
 
     /**
-     * Reads the progress a job last reported, whichever attempt reported it.
+     * Reads the progress a job last reported, whichever run reported it.
      *
      * @param id the job's id
      * @return the progress, or empty if the job reported none or does not exist

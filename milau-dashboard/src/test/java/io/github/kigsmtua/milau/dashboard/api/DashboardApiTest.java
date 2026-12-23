@@ -195,17 +195,64 @@ class DashboardApiTest {
     }
 
     @Test
-    void jobDetailHasTheProgressOfTheLatestAttemptOnly() {
+    void aRetriedJobHasNoProgressUntilItsNewRunReports() {
         Job job = claimOne();
-        assertThat(api.job(job.id().toString()).progress()).isNull();
-        storage.saveProgress(job.id(), new JobProgress(1, 2, 3, START));
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 2, 3, START));
+        ProgressView reported = new ProgressView(2, 3, 66, START.toString());
+        assertProgress(job, reported);
 
-        assertThat(api.job(job.id().toString()).progress()).isEqualTo(new ProgressView(2, 3, 66, START.toString()));
+        Job failed = storage.fail(job, JobFailure.of(new IOException("disk full")));
+        assertProgress(job, reported);
+        Job scheduled = storage.reschedule(failed, START.plusSeconds(60), "retry");
+        assertProgress(job, null);
+        storage.enqueue(scheduled, "run now");
+        assertProgress(job, null);
 
-        storage.enqueue(job, "retry");
-        ClaimRequest claim = new ClaimRequest(job.queue(), "worker-1", 1, Duration.ofMinutes(5));
-        assertThat(storage.claim(claim).getFirst().attempt()).isEqualTo(2);
-        assertThat(api.job(job.id().toString()).progress()).isNull();
+        Job retried = reclaim(job);
+        assertThat(retried.attempt()).isEqualTo(2);
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(retried.run(), 1, 1, START));
+        assertProgress(job, new ProgressView(1, 1, 100, START.toString()));
+    }
+
+    @Test
+    void aRequeuedSucceededJobHasNoProgress() {
+        Job job = claimOne();
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 3, 3, START));
+        storage.complete(job);
+        assertProgress(job, new ProgressView(3, 3, 100, START.toString()));
+
+        api.requeue(job.id().toString(), null);
+
+        assertProgress(job, null);
+    }
+
+    @Test
+    void aReleasedJobHasNoProgressUntilItsNewRunReports() {
+        Job job = claimOne();
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 8, 10, START));
+        storage.release(job, "server stopped");
+        assertProgress(job, null);
+
+        Job restarted = reclaim(job);
+        assertThat(restarted.attempt()).isEqualTo(job.attempt());
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 9, 10, START));
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(restarted.run(), 1, 10, START));
+        assertProgress(job, new ProgressView(1, 10, 10, START.toString()));
+    }
+
+    private Job reclaim(Job job) {
+        return storage.claim(new ClaimRequest(job.queue(), "worker-2", 1, Duration.ofMinutes(5))).getFirst();
+    }
+
+    /** Checks the progress in both the job's detail and its live update. */
+    private void assertProgress(Job job, ProgressView expected) {
+        String id = job.id().toString();
+        assertThat(api.job(id).progress()).isEqualTo(expected);
+        assertThat(api.jobUpdate(id, 0).orElseThrow().progress()).isEqualTo(expected);
     }
 
     @Test
