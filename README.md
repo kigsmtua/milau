@@ -1,152 +1,228 @@
 # Milau
-[![CI](https://github.com/kigsmtua/milau/actions/workflows/ci.yml/badge.svg)](https://github.com/kigsmtua/milau/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/kigsmtua/milau/blob/master/LICENSE)
 
-> A distributed background job library for the JVM. Named after the famous milau bridge (yes architecture fascinates me).
+[![CI](https://github.com/kigsmtua/milau/actions/workflows/ci.yml/badge.svg)](https://github.com/kigsmtua/milau/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Milau 1.0 (in progress)
+Milau is a distributed background job library for the JVM. Your application creates jobs, Milau keeps them in PostgreSQL, Redis or memory, and background job servers inside your own processes run them on virtual threads. It is named after the Millau viaduct in France, because architecture fascinates me.
 
-Milau's core is being rewritten from scratch as 1.0. Nothing is released yet. `milau-core` now has the job model, the client API, lambda jobs, the storage SPI, an in-memory provider, the background job server that runs jobs, and recurring jobs. `milau-storage-postgres` keeps jobs in PostgreSQL, and `milau-storage-redis` in Redis. `milau-dashboard` is a web dashboard for them, and `milau-spring-boot-starter` configures it all in a Spring Boot 3.5 or 4 application.
+- **Run work now, later or on a schedule**, with cron expressions or fixed intervals in any time zone.
+- **Write a job as one method call**, `jobs.enqueue(() -> mailer.sendWelcome(userId))`, or as a typed request with a handler.
+- **Survive failures.** Failed jobs are retried with exponential back-off, and jobs of a crashed server are picked up by another.
+- **See what is happening** in a web dashboard with live counts, job logs and progress.
+- **Drop it into Spring Boot** with a starter for Spring Boot 4 and 3.5.
 
-```java
-@JobType("email.send-welcome")
-record SendWelcomeEmail(long userId) implements JobRequest {}
+![The dashboard overview: live counts per state, a chart of enqueued and processing jobs, servers and the next recurring runs](docs/images/dashboard-overview.webp)
 
-InMemoryJobStorage storage = new InMemoryJobStorage(); // or PostgresJobStorage, RedisJobStorage
-JobClient client = new JobClient(storage);
-JobId now = client.enqueue(new SendWelcomeEmail(42));
-JobId later = client.schedule(Instant.parse("2027-01-01T09:00:00Z"), new SendWelcomeEmail(43),
-        JobOptions.defaults().withQueue("emails").withLabels("onboarding").withMaxRetries(3));
+## Requirements
 
-RecurringJobClient recurring = new RecurringJobClient(storage);
-recurring.createOrUpdate("welcome.digest", Schedule.cron("0 9 * * MON", ZoneId.of("Africa/Nairobi")),
-        new SendWelcomeEmail(0));
+- Java 25 or later
+- For durable storage, PostgreSQL 16 or later, or Redis 7 or later
 
-JobHandlerRegistry handlers = JobHandlerRegistry.builder()
-        .register(SendWelcomeEmail.class, (request, context) -> mailer.sendWelcome(request.userId()))
-        .build();
-try (BackgroundJobServer server = BackgroundJobServer.builder(storage, handlers)
-        .queues("default", "emails")
-        .build()
-        .start()) {
-    // jobs run on virtual threads until the server is closed
+## Installation
+
+> **Not yet published.** Milau 1.0 is not on Maven Central, and the groupId `io.github.kigsmtua` is a placeholder that may change before the release.
+
+Until then, clone this repository next to your project and include its build in your `settings.gradle.kts`. Gradle then builds Milau from source wherever you use the coordinates below.
+
+```kotlin
+includeBuild("../milau")
+```
+
+Add `milau-core`, plus the modules you need:
+
+```kotlin
+dependencies {
+    implementation("io.github.kigsmtua:milau-core:1.0.0-SNAPSHOT")
+    implementation("io.github.kigsmtua:milau-storage-postgres:1.0.0-SNAPSHOT") // or milau-storage-redis
+    implementation("io.github.kigsmtua:milau-dashboard:1.0.0-SNAPSHOT")
 }
 ```
 
-Or write a job as one method call, with no request class or handler:
+| Module | What it is |
+|---|---|
+| `milau-core` | The job model, clients, background job server, storage SPI and in-memory storage |
+| `milau-storage-postgres` | Storage in PostgreSQL |
+| `milau-storage-redis` | Storage in Redis |
+| `milau-dashboard` | The web dashboard and its REST API |
+| `milau-spring-boot-starter` | Auto-configuration for Spring Boot 4 and 3.5 |
+| `milau-test-fixtures` | The conformance suite for writing your own storage provider |
+
+[`milau-spring-boot-sample`](milau-spring-boot-sample) is a sample application, not a library.
+
+## Quickstart
+
+This program needs `milau-core` and `milau-dashboard`. It keeps jobs in memory, so there is nothing else to set up.
 
 ```java
-client.enqueue(() -> mailer.sendWelcome(userId, "en-GB"));
-client.<Mailer>enqueue(m -> m.sendWelcome(userId, "en-GB")); // the server resolves the Mailer
-try (BackgroundJobServer server = BackgroundJobServer.builder(storage)
-        .jobActivator(type -> applicationContext.getBean(type))
-        .build()
-        .start()) { ... }
+import io.github.kigsmtua.milau.core.client.JobClient;
+import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
+import io.github.kigsmtua.milau.core.client.JobRequest;
+import io.github.kigsmtua.milau.core.client.JobType;
+import io.github.kigsmtua.milau.core.client.RecurringJobClient;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
+import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
+import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
+import io.github.kigsmtua.milau.dashboard.MilauDashboard;
+import java.time.Instant;
+
+public class Quickstart {
+
+    @JobType("email.send-welcome")
+    record SendWelcomeEmail(long userId) implements JobRequest {}
+
+    public static void main(String[] args) throws Exception {
+        var storage = new InMemoryJobStorage();
+
+        // What to do for each type of job
+        var handlers = JobHandlerRegistry.builder()
+                .register(SendWelcomeEmail.class, (request, context) ->
+                        System.out.println("Welcome, user " + request.userId()))
+                .build();
+
+        // Runs the jobs, and shows them on http://localhost:8000
+        try (var server = BackgroundJobServer.builder(storage, handlers).build().start();
+                var dashboard = MilauDashboard.builder(storage).build().start()) {
+
+            var jobs = new JobClient(storage);
+            jobs.enqueue(new SendWelcomeEmail(42));                                // now
+            jobs.schedule(Instant.now().plusSeconds(10), new SendWelcomeEmail(43)); // later
+
+            var recurring = new RecurringJobClient(storage);
+            recurring.createOrUpdate("welcome.every-minute",                       // on a schedule
+                    Schedule.cron("* * * * *"), new SendWelcomeEmail(44));
+
+            System.out.println("Dashboard on " + dashboard.uri() + ", press Enter to stop");
+            System.in.read();
+        }
+    }
+}
 ```
 
-- **Jobs** are immutable records with a UUIDv7 id, a logical type (never a class name), JSON args, labels, metadata and an attempt count. Their portable part is a versioned, language-neutral JSON [job descriptor](docs/job-descriptor.md), so SDKs in other languages can follow.
-- **Lambda jobs:** `client.enqueue(() -> mailer.sendWelcome(userId))`, or `client.<Mailer>enqueue(m -> m.sendWelcome(userId))` for a service the server resolves; Kotlin lambdas too. Milau reads the lambda's bytecode with the class-file API when the job is created and stores the call as data: the method, its parameter types and the arguments as JSON, in a job of type `jvm:method`. A server gets the object to call from a pluggable `JobActivator`, such as an IoC container's bean lookup. A lambda that is not one method call with captured, constant or field arguments is rejected when the job is created, with a message that says why ([lambda jobs](docs/lambda-jobs.md)).
-- **States:** `SCHEDULED`, `ENQUEUED`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `DELETED`, with an explicit [transition table](docs/job-states.md) and a timestamped history.
-- **Storage SPI:** leased atomic claims, heartbeats and optimistic versioning on every write, plus the server registry and master lease. Each provider must pass the conformance suite in `milau-test-fixtures` ([storage SPI](docs/storage-spi.md)).
-- **Background job server:** each job runs on a virtual thread, under a worker limit. The server claims with leases and renews them while the job runs. Failed jobs are retried with exponential back-off and jitter up to the job's `maxRetries`, then FAILED with the error recorded. Job filters hook into every job, and handlers can read `JobContext.current()` (a `ScopedValue`). One master, elected through storage, recovers orphaned jobs and deletes old SUCCEEDED and DELETED jobs. Shutdown is graceful. Delivery is at-least-once, and no job runs on two servers at once while its lease is valid. Chaos tests check that while worker JVMs are killed with `kill -9` and PostgreSQL or Redis restarts ([background job server](docs/background-job-server.md)).
-- **Logs and progress:** a running job writes its own log through an SLF4J logger, `context.logger()`, and reports `context.progress(done, total)`. Every storage provider keeps both, up to 1000 lines a job, and the dashboard shows them live ([job logs and progress](docs/job-logs.md)).
-- **Scheduling:** recurring jobs on cron schedules (5 or 6 fields, with `L`, `W` and `#`) or fixed intervals, in any time zone, with defined daylight saving time behaviour. Create, update, trigger and delete them by a stable id, or declare them with `@Recurring` on a handler. The master server makes each slot's run exactly once across servers, and a per-job policy decides what happens to runs missed while no server was up. `JobClient.enqueueAll` stores many jobs in one call. A language-neutral cron conformance corpus pins the behaviour ([scheduling](docs/scheduling.md)).
-- **Dashboard:** `MilauDashboard.builder(storage).basicAuth("admin", password).build().start()` serves a web UI on port 8000: live counts of the jobs in each state, jobs by state page by page, each job's progress, log, state history and failure, live while it runs, requeue (retry) and delete one job or many, recurring jobs (trigger, delete) and servers. It runs on the JDK's HTTP server with virtual threads, has a versioned JSON REST API with server-sent events for live updates, basic authentication and a read-only mode, and listens on localhost only unless told otherwise ([dashboard](docs/dashboard.md)).
-- **Spring Boot:** `milau-spring-boot-starter` auto-configures the clients, the storage (PostgreSQL for a `DataSource`, Redis for a Jedis client or a Spring Data Redis connection, otherwise in memory with a warning), and a background job server. The server starts and stops gracefully with the application, runs `JobHandler` beans, calls lambda jobs on beans and registers `@Recurring` handlers and bean methods. It also adds a `milau` health indicator and Micrometer metrics, and takes `milau.*` properties with IDE metadata. It works on Spring Boot 4 and 3.5, and its tests run on both. The [sample application](milau-spring-boot-sample) shows it on PostgreSQL ([Spring Boot](docs/spring-boot.md)).
-- **Java 25 or later.** The modules compile for Java 25, the latest LTS, and CI tests them on Java 25 and on the newest GA JDK.
-- **Modules:** `milau-core`, `milau-storage-postgres`, `milau-storage-redis`, `milau-dashboard`, `milau-spring-boot-starter` and `milau-test-fixtures`, plus `milau-spring-boot-sample`, a sample application that is not published.
-- **Storage:** a storage SPI from day one, with PostgreSQL first and Redis second. The [PostgreSQL provider](docs/storage-postgres.md) supports PostgreSQL 16 or later, applies its own schema migrations, claims with `FOR UPDATE SKIP LOCKED`, and can create jobs inside your own database transaction. The [Redis provider](docs/storage-redis.md) supports Redis 7 or later, with every multi-key change in one atomic Lua script and claims that reserve jobs from a sorted set for the length of their lease; its [durability section](docs/storage-redis.md#durability-configure-redis-for-it) says how to configure Redis so jobs survive a restart.
-- **Coordinates:** a single `milauGroup` Gradle property sets the groupId, with lowercase artifactIds. `io.github.kigsmtua` is a placeholder until the organisation domain is decided, so nothing is published to Maven Central yet.
-- **License:** Apache-2.0.
+Jobs are delivered **at least once**: one that is interrupted by a crash or a shutdown runs again, so write jobs that can safely run twice.
 
-### Building
+### Lambda jobs
+
+A job can also be a single method call, with no request class or handler:
+
+```java
+jobs.enqueue(() -> mailer.sendWelcome(userId, "en-GB"));
+jobs.<Mailer>enqueue(m -> m.sendWelcome(userId, "en-GB")); // when you have no Mailer at hand
+```
+
+Milau stores the method and its arguments, not the `mailer` object. When the job runs, the server gets a `Mailer` from its `JobActivator`, such as your IoC container. [Lambda jobs](docs/lambda-jobs.md) lists what a lambda may contain.
+
+### Durable storage
+
+Swap the in-memory storage for a durable one and the rest of the code stays the same. PostgreSQL takes any `DataSource` and creates its own tables:
+
+```java
+var storage = PostgresJobStorage.builder(dataSource).build();
+```
+
+It can also [create jobs inside your own transaction](docs/storage-postgres.md#creating-jobs-in-your-own-transaction). Redis takes a Jedis client:
+
+```java
+var storage = RedisJobStorage.builder(redis).build();
+```
+
+With Redis, jobs are only as durable as your Redis configuration, so read [how to configure it](docs/storage-redis.md#durability-configure-redis-for-it) first.
+
+### Logs and progress
+
+A handler can write to its job's log and report progress. Both appear on the dashboard while the job runs:
+
+```java
+context.logger().info("Importing {} rows", rows.size());
+context.progress(done, rows.size());
+```
+
+### Dashboard
+
+The dashboard listens on localhost only, without a password, unless you say otherwise. Set one before you expose it:
+
+```java
+MilauDashboard.builder(storage)
+        .host("0.0.0.0")
+        .basicAuth("admin", System.getenv("MILAU_DASHBOARD_PASSWORD"))
+        .build()
+        .start();
+```
+
+To try it with demo jobs, run `./gradlew :milau-dashboard:demo` and open http://localhost:8000.
+
+### Spring Boot
+
+Add `milau-spring-boot-starter` and a storage module. The starter uses your application's `DataSource` or Redis connection, runs a background job server with the application, and provides the clients as beans:
+
+```java
+@RestController
+class SignupController {
+    private final JobClient jobs;
+    private final WelcomeMailer mailer;
+
+    SignupController(JobClient jobs, WelcomeMailer mailer) {
+        this.jobs = jobs;
+        this.mailer = mailer;
+    }
+
+    @PostMapping("/users/{userId}/welcome")
+    void welcome(@PathVariable("userId") long userId) {
+        jobs.enqueue(() -> mailer.sendWelcome(userId)); // runs later, on the WelcomeMailer bean
+    }
+}
+
+@Component
+class SignupReport {
+    @Recurring(id = "signups.daily-report", cron = "55 23 * * *")
+    public void reportToday() { /* ... */ }
+}
+```
+
+It also adds a health indicator, Micrometer metrics and `milau.*` properties. It does not start the dashboard; define that as a bean of your own. To run the sample application against PostgreSQL in a container, use `./gradlew :milau-spring-boot-sample:bootTestRun`.
+
+## Documentation
+
+**Using Milau**
+
+- [Background job server](docs/background-job-server.md): options, retries, filters, delivery guarantees and shutdown
+- [Scheduling](docs/scheduling.md): recurring jobs, the cron dialect, daylight saving time and missed runs
+- [Lambda jobs](docs/lambda-jobs.md): what a lambda may contain, arguments and `JobActivator`
+- [Job logs and progress](docs/job-logs.md)
+- [Dashboard](docs/dashboard.md): options, security and the REST API
+- [Spring Boot](docs/spring-boot.md): beans, properties, health and metrics
+
+**Storage**
+
+- [PostgreSQL](docs/storage-postgres.md): options, migrations and transactional job creation
+- [Redis](docs/storage-redis.md): options, durability and connection pool settings
+
+**Reference**
+
+- [Job states](docs/job-states.md): the states and the moves between them
+- [Job descriptor](docs/job-descriptor.md): the language-neutral JSON form of a job
+- [Storage SPI](docs/storage-spi.md): the contract for writing a storage provider
+
+## Building and testing
 
 ```sh
 ./gradlew build
 ```
 
-Gradle downloads a JDK 25 toolchain if none is installed. The storage tests start PostgreSQL and Redis with [Testcontainers](https://testcontainers.com/), so Docker must be running; they never use a database or Redis server on your machine.
+This compiles every module and runs the tests. You need a JDK (17 or later) to start Gradle; it downloads JDK 25 for compiling if that one is missing. Docker must be running, because the storage tests start PostgreSQL and Redis with [Testcontainers](https://testcontainers.com/).
 
-The chaos tests take a few minutes and are not part of `build`. Run them with:
+The chaos tests kill job servers mid-job and restart the databases. They take a few minutes, so they run separately:
 
 ```sh
 ./gradlew chaosTest
 ```
 
-## Milau 0.1 (superseded)
-
-> **Superseded by 1.0.** The 0.1 code is no longer in the build; it remains in git history and at the `v0.1.0` tag, which was released under the MIT License. The notes below describe that prototype only.
-
-> A distributed task queue supporting priorities and time based exection based on redis.
-> The worker only supports one queue and uses Traditional threads based on CPU count.
-
-Know how the 0.1 code behaves:
-> - Jobs can be lost. A job is acknowledged before it runs, so a crash mid-job loses it.
-> - There are no retries. A job that fails is gone after one attempt.
-> - Run only one worker per queue. Several workers on the same queue run the same jobs repeatedly.
-
-**Features (0.1)**
-> 1. Jobs are executed at only a specified time in future.
-> 2. Each job has 3 queues associated with it
-> 3. Redis is the only supported backend
-
-**Installation (0.1)**
-
-Maven central
-
-```xml
-<dependency>
-  <groupId>io.github.kigsmtua</groupId>
-  <artifactId>Milau</artifactId>
-  <version>0.1.0</version>
-</dependency>
-```
-
-**How To Use (0.1)**
-
-```java
-
-@Task(
-   queueName = "my-task-queue"
-)
-Class MyJob implements Runnable {
-
-   private String name;
-
-   public String getName() {
-     return this.name;
-   }
-   public void setName(String name) {
-     this.name = name;
-   }
-   public void run () {
-       try {
-            /// Sleep for some time to simulate execution
-            Thread.sleep(1);
-        } catch (InterruptedException e) {
-      }
-   }
-}
-
-Config config = new Config.ConfigBuilder("127.0.0.1", 6379).build();
-
-Map<String , Object> jopProperties = new HashMap<>();
-jopProperties.put("name", "johnDoe");
-
-Client client = new Client(config);
-client.enqueue(null,  MyJob.class, jopProperties, 0);
-
-Worker worker = new Worker(config, queue);
-Thread workerThread = new Thread(worker);
-workerThread.start();
-
-```
-
 ## Contributing
-Please read [CONTRIBUTING.md](https://github.com/kigsmtua/milau/blob/master/CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](https://github.com/kigsmtua/milau/blob/master/CODE_OF_CONDUCT.md)
-Contributions are very welcome(the more the merrier)
+
+Contributions are very welcome, the more the merrier. Report bugs and suggest features in the [issues](https://github.com/kigsmtua/milau/issues). For a code change, open a pull request against `master` with tests, and check that `./gradlew build` passes. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Versioning
-We use [SemVer](https://semver.org/) for versioning. All releases are taggged please checkout a particular tag if testing as all code goes into master
+
+Milau follows [Semantic Versioning](https://semver.org/). Development happens on `master`, currently `1.0.0-SNAPSHOT`, and releases are tagged.
 
 ## License
+
 Milau is licensed under the [Apache License, Version 2.0](LICENSE). Copyright 2018-2026 John Kiragu.
