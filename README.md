@@ -207,7 +207,7 @@ It also adds a health indicator, Micrometer metrics and `milau.*` properties. It
 ./gradlew build
 ```
 
-This compiles every module and runs the tests. Gradle downloads a JDK 25 if you have none. Docker must be running, because the storage tests start PostgreSQL and Redis with [Testcontainers](https://testcontainers.com/).
+This compiles every module and runs the tests. You need a JDK (17 or later) to start Gradle; it downloads JDK 25 for compiling if that one is missing. Docker must be running, because the storage tests start PostgreSQL and Redis with [Testcontainers](https://testcontainers.com/).
 
 The chaos tests kill job servers mid-job and restart the databases. They take a few minutes, so they run separately:
 
