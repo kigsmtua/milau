@@ -86,6 +86,8 @@ Arguments are read back with the method's declared parameter types, generics inc
 - arrays, and lists, sets and maps of any of these, declared with their element types;
 - `null` for any reference parameter.
 
+A parameter of type `JobContext` is special: pass `null` for it, and the server supplies the running job's context, through which the method can [log and report progress](job-logs.md). Any other context is rejected when the job is created.
+
 When the parameter type is wider than the argument, the argument's own class is stored too. This covers a record passed for an `Object` or type-variable (`<T>`) parameter, a `Circle` passed for a `Shape`, and a `Long` passed for a `Number`, so they read back as what they were. This covers application classes and the JDK value types above. It does not cover a collection's elements, so a `List<Order>` passed for a `T` parameter is rejected. Declare the parameter as `List<Order>` instead.
 
 Kotlin data classes need Jackson to know their constructor parameters: compile with `-java-parameters` or register `jackson-module-kotlin`.
@@ -130,7 +132,7 @@ No `@JobType` may use `jvm:method`: `JobRequest.typeOf` and the handler registry
 Every `BackgroundJobServer` runs `jvm:method` jobs. `BackgroundJobServer.builder(storage)` makes one without handlers. For each job, the server:
 
 1. loads the class and finds the method by name and parameter types, on the class, its superclasses or its interfaces. The method is cached per handler. A class or method that is gone fails the attempt with an `IllegalStateException` that says so, and the job is retried like any failure, so a rolling deploy can catch up;
-2. reads each argument back with its stored type;
+2. reads each argument back with its stored type, and supplies the job's context for a `JobContext` parameter;
 3. asks the `JobActivator` for an instance of the class, unless the method is static;
 4. calls the method with a `MethodHandle`. A method that returns completes the job. A method that throws fails the attempt with that exception, and the retry policy decides what happens next. `JobContext.current()` works inside the method as in any handler.
 

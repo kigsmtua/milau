@@ -11,8 +11,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.kigsmtua.milau.core.job.IllegalJobStateTransitionException;
 import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLevel;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.Lease;
 import io.github.kigsmtua.milau.core.job.StateChange;
@@ -48,6 +52,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1074,6 +1079,194 @@ public abstract class JobStorageConformanceTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    // ---------------------------------------------------------------- logs and progress
+
+    /** Lines come back as written, numbered from 1 across calls and attempts. */
+    @Test
+    public void appendLogNumbersLinesInOrder() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        assertThat(storage.findLog(id, 0, 10)).isEmpty();
+        JobLogLine first = JobLogLine.of(1, START.plusNanos(1_234_567), JobLogLevel.DEBUG, "opening");
+        JobLogLine second = JobLogLine.of(1, START.plusSeconds(1), JobLogLevel.WARN, "retrying\n  the \"feed\"");
+        JobLogLine third = JobLogLine.of(2, START.plusSeconds(2), JobLogLevel.ERROR, "");
+        JobLogLine fourth = JobLogLine.of(2, START.plusSeconds(3), JobLogLevel.INFO, "done");
+
+        storage.appendLog(id, List.of(first, second));
+        storage.appendLog(id, List.of());
+        storage.appendLog(id, List.of(third, fourth));
+
+        assertThat(storage.findLog(id, 0, 10)).containsExactly(first.withSequence(1), second.withSequence(2),
+                third.withSequence(3), fourth.withSequence(4));
+    }
+
+    /** A reader that remembers the last line it saw reads only what follows, a page at a time. */
+    @Test
+    public void findLogReadsOnFromASequence() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        storage.appendLog(id, logLines(5));
+
+        assertThat(sequences(storage.findLog(id, 2, 10))).containsExactly(3L, 4L, 5L);
+        assertThat(sequences(storage.findLog(id, 2, 2))).containsExactly(3L, 4L);
+        assertThat(storage.findLog(id, 5, 10)).isEmpty();
+        assertThat(storage.findLog(id, Long.MAX_VALUE, 10)).isEmpty();
+        assertThatThrownBy(() -> storage.findLog(id, 0, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> storage.findLog(id, 0, PageRequest.MAX_LIMIT + 1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** A job keeps its latest lines only, and their numbers tell how many were dropped. */
+    @Test
+    public void aLogKeepsOnlyItsLatestLines() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        storage.appendLog(id, logLines(JobConstraints.MAX_LOG_LINES - 1));
+        storage.appendLog(id, logLines(3));
+
+        List<JobLogLine> kept = storage.findLog(id, 0, PageRequest.MAX_LIMIT);
+        assertThat(kept).hasSize(JobConstraints.MAX_LOG_LINES);
+        assertThat(kept.getFirst().sequence()).isEqualTo(3);
+        assertThat(kept.getFirst().message()).isEqualTo("line 3");
+        assertThat(kept.getLast().sequence()).isEqualTo(JobConstraints.MAX_LOG_LINES + 2);
+        assertThat(sequences(storage.findLog(id, 1, 2))).as("from the oldest line kept").containsExactly(3L, 4L);
+
+        storage.appendLog(id, logLines(JobConstraints.MAX_LOG_LINES));
+        assertThat(storage.findLog(id, 0, 1).getFirst().sequence()).isEqualTo(JobConstraints.MAX_LOG_LINES + 3);
+        List<JobLogLine> tooMany = logLines(JobConstraints.MAX_LOG_LINES + 1);
+        assertThatThrownBy(() -> storage.appendLog(id, tooMany)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** The longest message, of characters that take the most bytes, and awkward text survive storage. */
+    @Test
+    public void aLogKeepsMessagesExactly() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        List<String> messages = List.of(
+                "\ud83d\ude80".repeat(JobConstraints.MAX_LOG_MESSAGE_LENGTH), "tab\tquote'\\ \u0001 \u2028", "  ");
+
+        storage.appendLog(id, messages.stream().map(m -> JobLogLine.of(1, START, JobLogLevel.INFO, m)).toList());
+
+        assertThat(storage.findLog(id, 0, 10)).extracting(JobLogLine::message).containsExactlyElementsOf(messages);
+    }
+
+    /** Progress is replaced by later progress, but never by an earlier run's. */
+    @Test
+    public void saveProgressKeepsTheLatestRunsProgress() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        assertThat(storage.findProgress(id)).isEmpty();
+        var first = new JobProgress(1, 3, Long.MAX_VALUE, START.plusNanos(1_234_567));
+        var second = new JobProgress(2, 0, 10, START.plusSeconds(1));
+        var third = new JobProgress(2, 5, 10, START.plusSeconds(2));
+
+        storage.saveProgress(id, first);
+        assertThat(storage.findProgress(id)).contains(first);
+        storage.saveProgress(id, second);
+        storage.saveProgress(id, third);
+        storage.saveProgress(id, new JobProgress(1, 9, 9, START.plusSeconds(3)));
+        assertThat(storage.findProgress(id)).contains(third);
+
+        storage.appendLog(id, logLines(1));
+        assertThat(storage.findProgress(id)).as("a log line leaves progress alone").contains(third);
+    }
+
+    /** The run a job was released from cannot overwrite the progress of the next, though both are the same attempt. */
+    @Test
+    public void saveProgressIgnoresTheRunAJobWasReleasedFrom() {
+        createEnqueued(1);
+        Job first = claimOne("worker-1");
+        storage.saveProgress(first.id(), new JobProgress(first.run(), 8, 10, START));
+        storage.release(first, "server stopped");
+        Job second = claimOne("worker-2");
+        assertThat(second.attempt()).isEqualTo(first.attempt());
+        var current = new JobProgress(second.run(), 1, 10, START);
+
+        storage.saveProgress(second.id(), current);
+        storage.saveProgress(first.id(), new JobProgress(first.run(), 9, 10, START.plusSeconds(1)));
+
+        assertThat(storage.findProgress(second.id())).contains(current);
+    }
+
+    /** Writing logs and progress leaves the job and its version alone, so a lease holder's writes go on. */
+    @Test
+    public void logsAndProgressDoNotChangeTheJob() {
+        createEnqueued(1);
+        Job claimed = claimOne("worker");
+
+        storage.appendLog(claimed.id(), logLines(2));
+        storage.saveProgress(claimed.id(), new JobProgress(1, 1, 2, START));
+
+        assertThat(storage.find(claimed.id())).contains(claimed);
+        assertThat(storage.complete(storage.renewLease(claimed, LEASE)).state()).isEqualTo(SUCCEEDED);
+        assertThat(storage.findLog(claimed.id(), 0, 10)).as("kept after the job finished").hasSize(2);
+        assertThat(storage.findProgress(claimed.id())).isPresent();
+    }
+
+    /** An unknown job has no log or progress, and none can be written. */
+    @Test
+    public void logsAndProgressNeedAJob() {
+        JobId unknown = JobId.newId(clock);
+
+        assertThatThrownBy(() -> storage.appendLog(unknown, logLines(1))).isInstanceOf(JobNotFoundException.class);
+        assertThatThrownBy(() -> storage.saveProgress(unknown, new JobProgress(1, 1, 2, START)))
+                .isInstanceOf(JobNotFoundException.class);
+        assertThat(storage.findLog(unknown, 0, 10)).isEmpty();
+        assertThat(storage.findProgress(unknown)).isEmpty();
+    }
+
+    /** Purging a job removes its log and progress, and leaves other jobs' alone. */
+    @Test
+    public void purgeRemovesLogsAndProgress() {
+        Job purged = storage.create(TestJobs.enqueued(QUEUE, clock));
+        Job kept = storage.create(TestJobs.enqueued(QUEUE, clock));
+        for (Job job : List.of(purged, kept)) {
+            storage.appendLog(job.id(), logLines(2));
+            storage.saveProgress(job.id(), new JobProgress(1, 1, 2, START));
+        }
+        storage.delete(purged, "test");
+
+        assertThat(storage.purge(DELETED, Duration.ZERO, 10)).isEqualTo(1);
+
+        assertThat(storage.findLog(purged.id(), 0, 10)).isEmpty();
+        assertThat(storage.findProgress(purged.id())).isEmpty();
+        assertThatThrownBy(() -> storage.appendLog(purged.id(), logLines(1))).isInstanceOf(JobNotFoundException.class);
+        assertThat(storage.findLog(kept.id(), 0, 10)).hasSize(2);
+        assertThat(storage.findProgress(kept.id())).isPresent();
+    }
+
+    /** Concurrent writers of one log share no number, lose no line and do not interleave their batches. */
+    @Test
+    public void concurrentAppendsNumberEveryLineOnce() {
+        JobId id = storage.create(TestJobs.enqueued(QUEUE, clock)).id();
+        int writers = 20;
+        int batches = 5;
+
+        runConcurrently(writers, writer -> {
+            for (int batch = 0; batch < batches; batch++) {
+                String name = writer + "/" + batch;
+                storage.appendLog(id, IntStream.range(0, 3)
+                        .mapToObj(i -> JobLogLine.of(1, START, JobLogLevel.INFO, name + "/" + i))
+                        .toList());
+            }
+        });
+
+        List<JobLogLine> lines = storage.findLog(id, 0, PageRequest.MAX_LIMIT);
+        assertThat(sequences(lines))
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, writers * batches * 3L).boxed().toList());
+        assertThat(lines).extracting(JobLogLine::message).doesNotHaveDuplicates();
+        for (int i = 0; i < lines.size(); i += 3) {
+            String name = lines.get(i).message().substring(0, lines.get(i).message().lastIndexOf('/'));
+            assertThat(lines.subList(i, i + 3)).extracting(JobLogLine::message)
+                    .containsExactly(name + "/0", name + "/1", name + "/2");
+        }
+    }
+
+    private static List<JobLogLine> logLines(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> JobLogLine.of(1, START, JobLogLevel.INFO, "line " + i))
+                .toList();
+    }
+
+    private static List<Long> sequences(List<JobLogLine> lines) {
+        return lines.stream().map(JobLogLine::sequence).toList();
+    }
 
     private static ServerInfo server(String id, int workerCount) {
         return new ServerInfo(id, "test " + id, List.of(QUEUE), workerCount);

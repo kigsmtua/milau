@@ -226,7 +226,10 @@ class JobTest {
         assertThat(released.current()).isEqualTo(new StateChange.Enqueued(T1, "server stopped"));
         assertThat(released.lease()).isNull();
         assertThat(released.attempt()).isZero();
-        assertThat(released.claim(T2, "worker-2", Duration.ofSeconds(10)).attempt()).isEqualTo(1);
+        Job reclaimed = released.claim(T2, "worker-2", Duration.ofSeconds(10));
+        assertThat(reclaimed.attempt()).isEqualTo(1);
+        assertThat(List.of(jobIn(ENQUEUED).run(), processing.run(), released.run(), reclaimed.run()))
+                .containsExactly(0, 1, 1, 2);
         for (JobState state : List.of(SCHEDULED, ENQUEUED, SUCCEEDED, FAILED, DELETED)) {
             assertThatThrownBy(() -> jobIn(state).release(T1, "server stopped"))
                     .as(state.name())

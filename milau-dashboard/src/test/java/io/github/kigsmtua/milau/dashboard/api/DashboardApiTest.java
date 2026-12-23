@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLevel;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
@@ -189,6 +192,84 @@ class DashboardApiTest {
         assertThat(detail.leaseExpiresAt()).isEqualTo(START.plus(Duration.ofMinutes(5)).toString());
         assertThat(detail.canRequeue()).isFalse();
         assertThat(detail.canDelete()).isTrue();
+    }
+
+    @Test
+    void aRetriedJobHasNoProgressUntilItsNewRunReports() {
+        Job job = claimOne();
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 2, 3, START));
+        ProgressView reported = new ProgressView(2, 3, 66, START.toString());
+        assertProgress(job, reported);
+
+        Job failed = storage.fail(job, JobFailure.of(new IOException("disk full")));
+        assertProgress(job, reported);
+        Job scheduled = storage.reschedule(failed, START.plusSeconds(60), "retry");
+        assertProgress(job, null);
+        storage.enqueue(scheduled, "run now");
+        assertProgress(job, null);
+
+        Job retried = reclaim(job);
+        assertThat(retried.attempt()).isEqualTo(2);
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(retried.run(), 1, 1, START));
+        assertProgress(job, new ProgressView(1, 1, 100, START.toString()));
+    }
+
+    @Test
+    void aRequeuedSucceededJobHasNoProgress() {
+        Job job = claimOne();
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 3, 3, START));
+        storage.complete(job);
+        assertProgress(job, new ProgressView(3, 3, 100, START.toString()));
+
+        api.requeue(job.id().toString(), null);
+
+        assertProgress(job, null);
+    }
+
+    @Test
+    void aReleasedJobHasNoProgressUntilItsNewRunReports() {
+        Job job = claimOne();
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 8, 10, START));
+        storage.release(job, "server stopped");
+        assertProgress(job, null);
+
+        Job restarted = reclaim(job);
+        assertThat(restarted.attempt()).isEqualTo(job.attempt());
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(job.run(), 9, 10, START));
+        assertProgress(job, null);
+        storage.saveProgress(job.id(), new JobProgress(restarted.run(), 1, 10, START));
+        assertProgress(job, new ProgressView(1, 10, 10, START.toString()));
+    }
+
+    private Job reclaim(Job job) {
+        return storage.claim(new ClaimRequest(job.queue(), "worker-2", 1, Duration.ofMinutes(5))).getFirst();
+    }
+
+    /** Checks the progress in both the job's detail and its live update. */
+    private void assertProgress(Job job, ProgressView expected) {
+        String id = job.id().toString();
+        assertThat(api.job(id).progress()).isEqualTo(expected);
+        assertThat(api.jobUpdate(id, 0).orElseThrow().progress()).isEqualTo(expected);
+    }
+
+    @Test
+    void aJobsLogIsReadFromAnyLineOn() {
+        Job job = enqueue(1).getFirst();
+        String id = job.id().toString();
+        assertThat(api.log(id, 0, 1000)).isEqualTo(new JobLog(id, List.of()));
+        storage.appendLog(job.id(), List.of(
+                JobLogLine.of(1, START, JobLogLevel.INFO, "one"), JobLogLine.of(1, START, JobLogLevel.WARN, "two")));
+
+        assertThat(api.log(id, 1, 1000).lines())
+                .containsExactly(new LogLineView(2, 1, START.toString(), "WARN", "two"));
+        assertThat(api.log(id, 0, 1).lines()).extracting(LogLineView::message).containsExactly("one");
+        assertRefused(() -> api.log(id, -1, 10), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log(id, 0, 1001), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log("nope", 0, 10), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log(JobId.newId(clock).toString(), 0, 10), Reason.NOT_FOUND);
     }
 
     @Test

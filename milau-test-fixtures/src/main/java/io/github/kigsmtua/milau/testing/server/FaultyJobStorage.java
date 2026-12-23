@@ -3,6 +3,8 @@ package io.github.kigsmtua.milau.testing.server;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.storage.ClaimRequest;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
@@ -124,6 +126,32 @@ public final class FaultyJobStorage implements JobStorage {
     @Override
     public int purge(JobState state, Duration olderThan, int limit) {
         return call(() -> delegate.purge(state, olderThan, limit));
+    }
+
+    @Override
+    public void appendLog(JobId id, List<JobLogLine> lines) {
+        call(() -> {
+            delegate.appendLog(id, lines);
+            return null;
+        });
+    }
+
+    @Override
+    public List<JobLogLine> findLog(JobId id, long afterSequence, int limit) {
+        return call(() -> delegate.findLog(id, afterSequence, limit));
+    }
+
+    @Override
+    public void saveProgress(JobId id, JobProgress progress) {
+        call(() -> {
+            delegate.saveProgress(id, progress);
+            return null;
+        });
+    }
+
+    @Override
+    public Optional<JobProgress> findProgress(JobId id) {
+        return call(() -> delegate.findProgress(id));
     }
 
     @Override

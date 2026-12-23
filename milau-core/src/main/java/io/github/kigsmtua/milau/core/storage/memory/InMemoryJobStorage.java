@@ -1,8 +1,11 @@
 package io.github.kigsmtua.milau.core.storage.memory;
 
 import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.recurring.RecurringJob;
 import io.github.kigsmtua.milau.core.recurring.RecurringJobDefinition;
@@ -66,6 +69,7 @@ public final class InMemoryJobStorage implements RecurringJobStorage {
             .thenComparing(ServerStatus::id);
 
     private final ConcurrentHashMap<JobId, Job> jobs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<JobId, Output> outputs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ServerStatus> servers = new ConcurrentHashMap<>();
     private final AtomicReference<MasterLease> master = new AtomicReference<>();
     private final ConcurrentHashMap<String, RecurringJob> recurringJobs = new ConcurrentHashMap<>();
@@ -75,6 +79,29 @@ public final class InMemoryJobStorage implements RecurringJobStorage {
 
     /** The master lease: who holds it and until when. */
     private record MasterLease(String owner, Instant expiresAt) {
+    }
+
+    /** What a job has written: its latest log lines, the number of the last one, and its progress. */
+    private record Output(long lastSequence, List<JobLogLine> lines, JobProgress progress) {
+
+        static final Output EMPTY = new Output(0, List.of(), null);
+
+        Output append(List<JobLogLine> newLines) {
+            var all = new ArrayList<JobLogLine>(lines.size() + newLines.size());
+            all.addAll(lines);
+            long sequence = lastSequence;
+            for (JobLogLine line : newLines) {
+                all.add(line.withSequence(++sequence));
+            }
+            int dropped = Math.max(0, all.size() - JobConstraints.MAX_LOG_LINES);
+            return new Output(sequence, List.copyOf(all.subList(dropped, all.size())), progress);
+        }
+
+        Output report(JobProgress newProgress) {
+            return progress != null && progress.run() > newProgress.run()
+                    ? this
+                    : new Output(lastSequence, lines, newProgress);
+        }
     }
 
     /** The slot of a recurring job that a run was made for. */
@@ -258,6 +285,7 @@ public final class InMemoryJobStorage implements RecurringJobStorage {
         for (Job job : expired) {
             // Removes the job only if nobody wrote it since the scan.
             if (jobs.remove(job.id(), job)) {
+                outputs.remove(job.id());
                 RunKey run = runsByJob.remove(job.id());
                 if (run != null) {
                     runs.remove(run, job.id());
@@ -266,6 +294,52 @@ public final class InMemoryJobStorage implements RecurringJobStorage {
             }
         }
         return removed;
+    }
+
+    @Override
+    public void appendLog(JobId id, List<JobLogLine> lines) {
+        List<JobLogLine> added = List.copyOf(lines);
+        if (added.size() > JobConstraints.MAX_LOG_LINES) {
+            throw new IllegalArgumentException("at most " + JobConstraints.MAX_LOG_LINES
+                    + " log lines can be added at once, got " + added.size());
+        }
+        writeOutput(id, output -> output.append(added));
+    }
+
+    @Override
+    public List<JobLogLine> findLog(JobId id, long afterSequence, int limit) {
+        Objects.requireNonNull(id, "id");
+        requireLimit(limit);
+        return outputs.getOrDefault(id, Output.EMPTY).lines().stream()
+                .filter(line -> line.sequence() > afterSequence)
+                .limit(limit)
+                .toList();
+    }
+
+    @Override
+    public void saveProgress(JobId id, JobProgress progress) {
+        Objects.requireNonNull(progress, "progress");
+        writeOutput(id, output -> output.report(progress));
+    }
+
+    @Override
+    public Optional<JobProgress> findProgress(JobId id) {
+        Objects.requireNonNull(id, "id");
+        return Optional.ofNullable(outputs.getOrDefault(id, Output.EMPTY).progress());
+    }
+
+    /**
+     * Changes what a job has written. The job is looked up inside {@code compute}, and a purge removes
+     * the job before its output, so a purged job never leaves an output behind.
+     */
+    private void writeOutput(JobId id, UnaryOperator<Output> change) {
+        Objects.requireNonNull(id, "id");
+        outputs.compute(id, (_, output) -> {
+            if (!jobs.containsKey(id)) {
+                throw new JobNotFoundException(id);
+            }
+            return change.apply(output == null ? Output.EMPTY : output);
+        });
     }
 
     @Override

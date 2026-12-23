@@ -181,6 +181,17 @@ public record Job(
     }
 
     /**
+     * Returns the number of the job's latest run: how many times it has been claimed to run. Unlike
+     * {@link #attempt()}, it also counts {@linkplain #release released} claims, so every claim gives the
+     * job a new run number, one higher than the last.
+     *
+     * @return the run, counting from 1, or 0 if the job was never claimed
+     */
+    public int run() {
+        return (int) history.stream().filter(StateChange.Processing.class::isInstance).count();
+    }
+
+    /**
      * Returns when the job last changed state.
      *
      * @return the time of the latest state change

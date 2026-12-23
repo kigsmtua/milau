@@ -2,6 +2,7 @@ package io.github.kigsmtua.milau.core.server;
 
 import io.github.kigsmtua.milau.core.client.JobContext;
 import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
+import io.github.kigsmtua.milau.core.client.JobOutput;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.job.JobFailure;
@@ -104,7 +105,9 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>A handler can read its job's id, attempt and labels from {@link JobContext#current()}, which the
- * server binds in a {@link ScopedValue} for the duration of the job. Thread-safe.
+ * server binds in a {@link ScopedValue} for the duration of the job. What the job writes to
+ * {@link JobContext#logger()} and {@link JobContext#progress(long, long)} is stored in batches, about
+ * twice a second, on a virtual thread of its own. Thread-safe.
  */
 public final class BackgroundJobServer implements AutoCloseable {
 
@@ -494,8 +497,13 @@ public final class BackgroundJobServer implements AutoCloseable {
                 settle(running, stored -> storage.fail(stored, failure), "fail");
                 return;
             }
-            Throwable failure = runHandler(running, job);
+            var output = new JobOutputBuffer(storage, job, clock, services);
+            Throwable failure = runHandler(running, job, output);
+            output.close();
             settle(running, failure);
+            if (!running.isLost()) {
+                output.finish();
+            }
         } finally {
             finishRun(running);
         }
@@ -508,8 +516,8 @@ public final class BackgroundJobServer implements AutoCloseable {
     }
 
     /** Runs the filters and the handler with the job's context bound, and returns any failure. */
-    private Throwable runHandler(RunningJob running, Job job) {
-        JobContext context = JobContext.of(job);
+    private Throwable runHandler(RunningJob running, Job job, JobOutput output) {
+        JobContext context = JobContext.of(job).withOutput(output);
         running.enterHandler();
         try {
             Throwable failure = null;
@@ -524,7 +532,7 @@ public final class BackgroundJobServer implements AutoCloseable {
                         JobHandlerRegistry.Registration<?> registration = handlers.find(job.type())
                                 .orElseThrow(() -> new IllegalStateException(
                                         "no handler is registered for job type " + job.type()));
-                        registration.run(job, jsonMapper);
+                        registration.run(job, context, jsonMapper);
                     }
                     return null;
                 });
@@ -1112,7 +1120,7 @@ public final class BackgroundJobServer implements AutoCloseable {
         }
 
         /**
-         * Sets the clock that dates retries and decides which recurring jobs are due. Default the
+         * Sets the clock that dates retries and log lines and decides which recurring jobs are due. Default the
          * system UTC clock. Everything else is timed by storage's clock, or by the monotonic clock for
          * leases.
          *

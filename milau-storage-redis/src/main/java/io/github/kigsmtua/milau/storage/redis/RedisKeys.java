@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
  *
  * <pre>
  * {name}:job:&lt;id&gt;               hash: one job
+ * {name}:job-log:&lt;id&gt;           list: a job's latest log lines, oldest first
  * {name}:state:&lt;STATE&gt;          sorted set: the jobs in a state, by id
  * {name}:ready:&lt;queue&gt;          sorted set: a queue's claimable jobs, by when they are ready
  * {name}:leases                 sorted set: PROCESSING jobs, by lease expiry
@@ -66,6 +67,10 @@ final class RedisKeys {
 
     String job(JobId id) {
         return prefix + "job:" + id;
+    }
+
+    String jobLog(JobId id) {
+        return prefix + "job-log:" + id;
     }
 
     String state(JobState state) {

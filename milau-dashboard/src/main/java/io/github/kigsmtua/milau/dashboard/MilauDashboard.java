@@ -422,8 +422,8 @@ public final class MilauDashboard implements AutoCloseable {
         }
 
         /**
-         * Sets how often the counts are read for the live updates while a browser has the dashboard
-         * open. Default 2 seconds.
+         * Sets how often the counts, and a job whose page is open, are read for the live updates while
+         * a browser has the dashboard open. Default 2 seconds.
          *
          * @param newInterval at least 100 milliseconds
          * @return this builder

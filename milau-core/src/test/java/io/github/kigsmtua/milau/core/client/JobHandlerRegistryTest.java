@@ -68,7 +68,7 @@ class JobHandlerRegistryTest {
 
         assertThat(seen).hasValue("q4");
         assertThat(contextSeen.get()).isEqualTo(new JobContext(job.id(), "report.build", "n", 1, 2, List.of("l"),
-                Map.of("k", "v")));
+                Map.of("k", "v"), JobOutput.none()));
     }
 
     @Test

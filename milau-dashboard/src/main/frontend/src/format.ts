@@ -14,6 +14,17 @@ export const formatNumber = (value: number) => numberFormat.format(value);
 
 export const formatCompact = (value: number) => (value < 10_000 ? numberFormat.format(value) : compactFormat.format(value));
 
+const clockFormat = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  hourCycle: "h23",
+});
+
+/** "09:41:07.123": the time of day to the millisecond, for log lines. */
+export const formatClock = (iso: string) => clockFormat.format(new Date(iso));
+
 export const formatDateTime = (iso: string) => dateTimeFormat.format(new Date(iso));
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [

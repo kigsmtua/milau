@@ -1,6 +1,7 @@
 package io.github.kigsmtua.milau.dashboard;
 
 import io.github.kigsmtua.milau.core.client.JobClient;
+import io.github.kigsmtua.milau.core.client.JobContext;
 import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
 import io.github.kigsmtua.milau.core.client.JobOptions;
 import io.github.kigsmtua.milau.core.client.JobRequest;
@@ -43,6 +44,10 @@ public final class DashboardDemo {
     record ResizeImage(String path, int width) implements JobRequest {
     }
 
+    @JobType("customers.import")
+    record ImportCustomers(String file, int rows) implements JobRequest {
+    }
+
     private DashboardDemo() {
     }
 
@@ -61,9 +66,18 @@ public final class DashboardDemo {
 
         var storage = new InMemoryJobStorage();
         var handlers = JobHandlerRegistry.builder()
-                .register(SendWelcomeEmail.class, (request, context) -> work(200, 1500))
+                .register(SendWelcomeEmail.class, (request, context) -> {
+                    context.logger().debug("Rendering template welcome.{}", request.locale());
+                    work(200, 1500);
+                    context.logger().info("Sent to user {}", request.userId());
+                })
+                .register(ImportCustomers.class, DashboardDemo::importCustomers)
                 .register(BuildReport.class, (request, context) -> {
-                    work(1500, 5000);
+                    for (int month = 1; month <= 12; month++) {
+                        work(120, 420);
+                        context.progress(month, 12);
+                    }
+                    context.logger().info("Aggregated 12 months of {}", request.region());
                     if (ThreadLocalRandom.current().nextInt(3) == 0) {
                         throw new IllegalStateException("warehouse query for " + request.region() + " timed out after 30s");
                     }
@@ -130,7 +144,13 @@ public final class DashboardDemo {
         List<String> locales = List.of("en-GB", "sw-KE", "fr-FR", "de-DE");
         List<String> regions = List.of("east-africa", "west-africa", "europe", "north-america");
         long user = 1000;
+        Instant nextImport = Instant.now();
         while (!Thread.currentThread().isInterrupted()) {
+            if (!Instant.now().isBefore(nextImport)) {
+                client.enqueue(new ImportCustomers("customers-" + random.nextInt(1000) + ".csv", 12_480),
+                        JobOptions.defaults().withQueue("emails").withName("Import customers").withLabels("import"));
+                nextImport = Instant.now().plus(Duration.ofMinutes(1));
+            }
             int burst = random.nextInt(10) == 0 ? 25 : 2;
             for (int i = 0; i < burst; i++) {
                 switch (random.nextInt(10)) {
@@ -151,5 +171,24 @@ public final class DashboardDemo {
 
     private static void work(int minMillis, int maxMillis) throws InterruptedException {
         Thread.sleep(ThreadLocalRandom.current().nextInt(minMillis, maxMillis));
+    }
+
+    /** A long job to watch: it logs and reports progress all the way. */
+    private static void importCustomers(ImportCustomers request, JobContext context) throws InterruptedException {
+        var log = context.logger();
+        log.info("Importing {} rows from {}", request.rows(), request.file());
+        int batch = 250;
+        for (int done = 0; done < request.rows(); done += batch) {
+            work(500, 1100);
+            int last = Math.min(done + batch, request.rows());
+            log.debug("Saved rows {} to {}", done + 1, last);
+            switch (ThreadLocalRandom.current().nextInt(12)) {
+                case 0, 1 -> log.warn("Row {}: no phone number, imported without one", done + 17);
+                case 2 -> log.error("Row {}: skipped, its e-mail address is taken", done + 42);
+                default -> { }
+            }
+            context.progress(last, request.rows());
+        }
+        log.info("Imported {}", request.file());
     }
 }

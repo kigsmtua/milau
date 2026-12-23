@@ -1,8 +1,11 @@
 package io.github.kigsmtua.milau.storage.postgres;
 
 import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.json.JobRecordJson;
@@ -65,6 +68,7 @@ public final class PostgresJobStorage implements RecurringJobStorage {
     private final DataSource dataSource;
     private final String schema;
     private final JobTable table;
+    private final JobOutputTable outputs;
     private final ServerTable servers;
     private final RecurringJobTable recurringJobs;
 
@@ -73,6 +77,7 @@ public final class PostgresJobStorage implements RecurringJobStorage {
         this.schema = schema;
         var json = new JobRecordJson(jsonMapper);
         this.table = new JobTable(Sql.quoteSchema(schema), clock, json);
+        this.outputs = new JobOutputTable(Sql.quoteSchema(schema));
         this.servers = new ServerTable(Sql.quoteSchema(schema), clock);
         this.recurringJobs = new RecurringJobTable(Sql.quoteSchema(schema), clock, json, table);
     }
@@ -209,6 +214,38 @@ public final class PostgresJobStorage implements RecurringJobStorage {
     }
 
     @Override
+    public void appendLog(JobId id, List<JobLogLine> lines) {
+        requireLog(id, lines);
+        if (!lines.isEmpty()) {
+            withConnection("add to the log of job " + id, connection -> append(connection, id, lines));
+        }
+    }
+
+    @Override
+    public List<JobLogLine> findLog(JobId id, long afterSequence, int limit) {
+        Objects.requireNonNull(id, "id");
+        requireLimit(limit);
+        return withConnection("read the log of job " + id,
+                connection -> outputs.findLines(connection, id, afterSequence, limit));
+    }
+
+    @Override
+    public void saveProgress(JobId id, JobProgress progress) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(progress, "progress");
+        withConnection("store the progress of job " + id, connection -> {
+            outputs.saveProgress(connection, id, progress);
+            return null;
+        });
+    }
+
+    @Override
+    public Optional<JobProgress> findProgress(JobId id) {
+        Objects.requireNonNull(id, "id");
+        return withConnection("read the progress of job " + id, connection -> outputs.findProgress(connection, id));
+    }
+
+    @Override
     public ServerStatus heartbeat(ServerInfo server) {
         Objects.requireNonNull(server, "server");
         return withConnection("record the heartbeat of server " + server.id(),
@@ -288,6 +325,20 @@ public final class PostgresJobStorage implements RecurringJobStorage {
     public boolean deleteRecurringJob(String id) {
         Objects.requireNonNull(id, "id");
         return withConnection("delete recurring job " + id, connection -> recurringJobs.delete(connection, id));
+    }
+
+    private static void requireLog(JobId id, List<JobLogLine> lines) {
+        Objects.requireNonNull(id, "id");
+        if (lines.size() > JobConstraints.MAX_LOG_LINES) {
+            throw new IllegalArgumentException("at most " + JobConstraints.MAX_LOG_LINES
+                    + " log lines can be added at once, got " + lines.size());
+        }
+    }
+
+    /** Appends to a job's log, for a {@link TableWork}, which returns something. */
+    private Void append(Connection connection, JobId id, List<JobLogLine> lines) throws SQLException {
+        outputs.append(connection, id, lines);
+        return null;
     }
 
     private static void requireLimit(int limit) {
@@ -469,6 +520,38 @@ public final class PostgresJobStorage implements RecurringJobStorage {
             requirePurge(state, olderThan, limit);
             return onConnection("purge " + state + " jobs",
                     c -> table.purge(c, state, table.clock().instant().minus(olderThan), limit));
+        }
+
+        @Override
+        public void appendLog(JobId id, List<JobLogLine> lines) {
+            requireLog(id, lines);
+            if (!lines.isEmpty()) {
+                onConnection("add to the log of job " + id, c -> Sql.inTransaction(c, () -> append(c, id, lines)));
+            }
+        }
+
+        @Override
+        public List<JobLogLine> findLog(JobId id, long afterSequence, int limit) {
+            Objects.requireNonNull(id, "id");
+            requireLimit(limit);
+            return onConnection("read the log of job " + id,
+                    c -> outputs.findLines(c, id, afterSequence, limit));
+        }
+
+        @Override
+        public void saveProgress(JobId id, JobProgress progress) {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(progress, "progress");
+            onConnection("store the progress of job " + id, c -> {
+                outputs.saveProgress(c, id, progress);
+                return null;
+            });
+        }
+
+        @Override
+        public Optional<JobProgress> findProgress(JobId id) {
+            Objects.requireNonNull(id, "id");
+            return onConnection("read the progress of job " + id, c -> outputs.findProgress(c, id));
         }
 
         @Override

@@ -1,5 +1,6 @@
 package io.github.kigsmtua.milau.core.lambda;
 
+import io.github.kigsmtua.milau.core.client.JobContext;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import java.lang.invoke.MethodHandle;
@@ -13,7 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Runs lambda jobs, those of type {@value MethodCall#JOB_TYPE}: finds the method the job's
  * {@link MethodCall} names, reads the arguments back with the method's parameter types, gets the
  * object to call it on from a {@link JobActivator} unless the method is static, and calls it. A
- * background job server uses one for every lambda job.
+ * background job server uses one for every lambda job. A parameter of type {@link JobContext} gets the
+ * running job's context, whatever the job stored for it.
  *
  * <p>Job storage is trusted: whoever can write a job can name any method of the application's classes.
  * As a safeguard, the runner refuses methods of the Java platform itself, and reads an argument as a
@@ -70,6 +72,10 @@ public final class MethodJobRunner {
         int offset = isStatic ? 0 : 1;
         Object[] arguments = new Object[call.arguments().size() + offset];
         for (int i = 0; i < call.arguments().size(); i++) {
+            if (method.getParameterTypes()[i] == JobContext.class) {
+                arguments[i + offset] = JobContext.current().orElseGet(() -> JobContext.of(job));
+                continue;
+            }
             String argumentType = call.argumentTypes().get(i);
             try {
                 arguments[i + offset] = jsonMapper.fromJson(call.arguments().get(i),

@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { api, type HistoryEntry, type JobDetail } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, type HistoryEntry, type JobDetail, type JobUpdate } from "../api";
 import { useFeedback } from "../components/Feedback";
+import { JobLogCard, ProgressBar, useJobLog } from "../components/JobOutput";
 import { ArrowLeftIcon, DeletedIcon, RequeueIcon, STATE_ICONS } from "../components/Icons";
 import { CopyButton, ErrorNote, Labels, Loading, PageHeader, StateBadge, When } from "../components/ui";
 import { formatDateTime, formatDuration, STATE_LABELS } from "../format";
@@ -13,12 +14,21 @@ export function JobDetailPage({ id }: { id: string }) {
   const { confirm, toast } = useFeedback();
   // Follow the job live while it is waiting or running.
   const job = useAsync(() => api.job(id), [id, overview?.at]);
+  const version = useRef(0);
+  version.current = job.data?.version ?? 0;
+  const [update, setUpdate] = useState<JobUpdate | null>(null);
+  const log = useJobLog(id, setUpdate);
+  useEffect(() => {
+    if (update && update.version > version.current) job.reload();
+  }, [update, job.reload]);
   const [busy, setBusy] = useState(false);
 
   if (job.error && !job.data) return <ErrorNote error={job.error} />;
   if (!job.data) return <Loading />;
   const detail = job.data;
   const summary = detail.job;
+  // The stream is ahead of the last reload while the job runs; a reload can be ahead after a retry.
+  const progress = update?.id === id && update.version >= detail.version ? update.progress : detail.progress;
   const failure = [...detail.history].reverse().find((entry) => entry.failure)?.failure;
 
   const act = async (action: "requeue" | "delete") => {
@@ -90,6 +100,8 @@ export function JobDetailPage({ id }: { id: string }) {
           <FailureBlock type={failure.type} message={failure.message} details={failure.details} open />
         </section>
       )}
+
+      {progress && <ProgressBar progress={progress} state={summary.state} />}
 
       <div className="detail-grid">
         <section className="card">
@@ -178,6 +190,8 @@ export function JobDetailPage({ id }: { id: string }) {
           )}
         </section>
       </div>
+
+      <JobLogCard log={log} running={summary.state === "PROCESSING"} />
 
       <section className="card">
         <header className="card-header">

@@ -21,7 +21,7 @@ public interface JobHandler<R extends JobRequest> {
      * Runs the job. Returning normally marks the attempt successful; throwing marks it failed.
      *
      * @param request the job's arguments
-     * @param context facts about the job and this attempt
+     * @param context facts about the job and this attempt, its log and its progress
      * @throws Exception if the attempt failed
      */
     void handle(R request, JobContext context) throws Exception;

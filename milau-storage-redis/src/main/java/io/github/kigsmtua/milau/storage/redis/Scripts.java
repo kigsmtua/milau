@@ -11,6 +11,9 @@ final class Scripts {
     static final LuaScript PAGE = LuaScript.load("page");
     static final LuaScript EXPIRED = LuaScript.load("expired");
     static final LuaScript PURGE = LuaScript.load("purge");
+    static final LuaScript APPEND_LOG = LuaScript.load("append-log");
+    static final LuaScript READ_LOG = LuaScript.load("read-log");
+    static final LuaScript SAVE_PROGRESS = LuaScript.load("save-progress");
     static final LuaScript HEARTBEAT = LuaScript.load("heartbeat");
     static final LuaScript SERVERS = LuaScript.load("servers");
     static final LuaScript REMOVE_SERVER = LuaScript.load("remove-server");

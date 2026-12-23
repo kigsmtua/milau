@@ -6,8 +6,11 @@ import static io.github.kigsmtua.milau.storage.redis.Replies.number;
 import static io.github.kigsmtua.milau.storage.redis.Replies.string;
 
 import io.github.kigsmtua.milau.core.job.Job;
+import io.github.kigsmtua.milau.core.job.JobConstraints;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.job.Lease;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
@@ -431,6 +434,77 @@ public final class RedisJobStorage implements RecurringJobStorage {
         Instant cutoff = now().minus(olderThan);
         return call("purge " + state + " jobs", () -> Math.toIntExact(number(Scripts.PURGE.run(redis,
                 List.of(keys.ended(state)), List.of(keys.prefix(), micros(cutoff), Integer.toString(limit))))));
+    }
+
+    // ---------------------------------------------------------------- logs and progress
+
+    @Override
+    public void appendLog(JobId id, List<JobLogLine> lines) {
+        Objects.requireNonNull(id, "id");
+        if (lines.size() > JobConstraints.MAX_LOG_LINES) {
+            throw new IllegalArgumentException("at most " + JobConstraints.MAX_LOG_LINES
+                    + " log lines can be added at once, got " + lines.size());
+        }
+        if (lines.isEmpty()) {
+            return;
+        }
+        var args = new ArrayList<String>(3 + lines.size());
+        args.add(keys.prefix());
+        args.add(id.toString());
+        args.add(Integer.toString(JobConstraints.MAX_LOG_LINES));
+        lines.forEach(line -> args.add(json.writeLogLine(line)));
+        requireFound(id, call("add to the log of job " + id,
+                () -> number(Scripts.APPEND_LOG.run(redis, List.of(keys.jobLog(id)), args))));
+    }
+
+    @Override
+    public List<JobLogLine> findLog(JobId id, long afterSequence, int limit) {
+        Objects.requireNonNull(id, "id");
+        requireLimit(limit);
+        return call("read the log of job " + id, () -> {
+            List<?> reply = list(Scripts.READ_LOG.run(redis, List.of(keys.jobLog(id)), List.of(
+                    keys.prefix(), id.toString(), Long.toString(afterSequence), Integer.toString(limit))));
+            long first = number(reply.getFirst());
+            var lines = new ArrayList<JobLogLine>(reply.size() - 1);
+            for (int i = 1; i < reply.size(); i++) {
+                try {
+                    lines.add(json.readLogLine(first + i - 1, string(reply, i)));
+                } catch (RuntimeException e) {
+                    throw new JobStorageException("the log of job " + id + " is stored in a form this version of "
+                            + "Milau cannot read", e);
+                }
+            }
+            return List.copyOf(lines);
+        });
+    }
+
+    @Override
+    public void saveProgress(JobId id, JobProgress progress) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(progress, "progress");
+        requireFound(id, call("store the progress of job " + id,
+                () -> number(Scripts.SAVE_PROGRESS.run(redis, List.of(keys.job(id)), List.of(
+                        keys.prefix(), Integer.toString(progress.run()), Long.toString(progress.done()),
+                        Long.toString(progress.total()), micros(progress.at()))))));
+    }
+
+    @Override
+    public Optional<JobProgress> findProgress(JobId id) {
+        Objects.requireNonNull(id, "id");
+        return call("read the progress of job " + id, () -> {
+            List<String> fields = redis.hmget(
+                    keys.job(id), "progress_run", "progress_done", "progress_total", "progress_at");
+            return fields.getFirst() == null
+                    ? Optional.empty()
+                    : Optional.of(new JobProgress(Integer.parseInt(fields.get(0)), Long.parseLong(fields.get(1)),
+                            Long.parseLong(fields.get(2)), Replies.instant(fields.get(3))));
+        });
+    }
+
+    private static void requireFound(JobId id, long found) {
+        if (found == 0) {
+            throw new JobNotFoundException(id);
+        }
     }
 
     // ---------------------------------------------------------------- background job servers

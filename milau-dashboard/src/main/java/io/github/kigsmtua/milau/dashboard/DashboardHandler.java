@@ -2,11 +2,14 @@ package io.github.kigsmtua.milau.dashboard;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
+import io.github.kigsmtua.milau.core.job.JobId;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JsonMapper;
 import io.github.kigsmtua.milau.core.json.JsonMapperException;
+import io.github.kigsmtua.milau.core.storage.PageRequest;
 import io.github.kigsmtua.milau.dashboard.api.DashboardApi;
 import io.github.kigsmtua.milau.dashboard.api.DashboardApiException;
+import io.github.kigsmtua.milau.dashboard.api.JobUpdate;
 import io.github.kigsmtua.milau.dashboard.api.Overview;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -206,12 +210,20 @@ final class DashboardHandler implements HttpHandler {
         }
 
         int intQuery(String name, int defaultValue) {
+            long value = longQuery(name, defaultValue);
+            if (value != (int) value) {
+                throw badRequest(name + " is out of range: " + value);
+            }
+            return (int) value;
+        }
+
+        long longQuery(String name, long defaultValue) {
             String value = query.get(name);
             if (value == null || value.isEmpty()) {
                 return defaultValue;
             }
             try {
-                return Integer.parseInt(value);
+                return Long.parseLong(value);
             } catch (NumberFormatException e) {
                 throw badRequest(name + " must be a whole number, got '" + value + "'");
             }
@@ -254,6 +266,10 @@ final class DashboardHandler implements HttpHandler {
                 route("POST", "jobs/requeue", request -> api.requeueAll(readIds(request.exchange()), request.user())),
                 route("POST", "jobs/delete", request -> api.deleteAll(readIds(request.exchange()), request.user())),
                 route("GET", "jobs/{id}", request -> api.job(request.param("id"))),
+                route("GET", "jobs/{id}/log", request -> api.log(
+                        request.param("id"),
+                        request.longQuery("after", 0),
+                        request.intQuery("limit", PageRequest.MAX_LIMIT))),
                 route("DELETE", "jobs/{id}", request -> api.delete(request.param("id"), request.user())),
                 route("POST", "jobs/{id}/requeue", request -> api.requeue(request.param("id"), request.user())),
                 route("GET", "recurring-jobs", request -> api.recurringJobs(
@@ -371,9 +387,16 @@ final class DashboardHandler implements HttpHandler {
 
     /**
      * Streams the overview as server-sent events: one {@code overview} event at once, then one each
-     * time a count changes, until the client goes away or the dashboard closes.
+     * time a count changes, until the client goes away or the dashboard closes. With a {@code job}
+     * query parameter it also follows that job: one {@code job} event at once, then one each time the
+     * job changes, reports progress or logs.
      */
     private void streamEvents(HttpExchange exchange) throws IOException {
+        JobFollower follower = follower(exchange);
+        // The overview's interval is also how often a followed job is read.
+        Duration wait = follower == null || liveUpdates.interval().compareTo(KEEP_ALIVE) > 0
+                ? KEEP_ALIVE
+                : liveUpdates.interval();
         var headers = exchange.getResponseHeaders();
         headers.set("Content-Type", "text/event-stream; charset=utf-8");
         headers.set("Cache-Control", "no-store");
@@ -384,13 +407,25 @@ final class DashboardHandler implements HttpHandler {
         try (OutputStream out = exchange.getResponseBody()) {
             write(out, "retry: 3000\n\n");
             sendOverview(out, currentOverview());
+            sendJobUpdate(out, follower);
+            long lastSent = System.nanoTime();
             while (!liveUpdates.isClosed()) {
-                LiveUpdates.Update update = liveUpdates.awaitAfter(seen, KEEP_ALIVE);
+                LiveUpdates.Update update = liveUpdates.awaitAfter(seen, wait);
+                if (liveUpdates.isClosed()) {
+                    break;
+                }
+                boolean sent = update != null;
                 if (update != null) {
                     seen = update.sequence();
                     sendOverview(out, update.overview());
-                } else if (!liveUpdates.isClosed()) {
+                }
+                sent |= sendJobUpdate(out, follower);
+                if (!sent && System.nanoTime() - lastSent >= KEEP_ALIVE.toNanos()) {
                     write(out, ": keep-alive\n\n");
+                    sent = true;
+                }
+                if (sent) {
+                    lastSent = System.nanoTime();
                 }
             }
         } catch (InterruptedException e) {
@@ -398,6 +433,44 @@ final class DashboardHandler implements HttpHandler {
         } finally {
             liveUpdates.stopListening();
         }
+    }
+
+    /**
+     * Returns the follower of the job the client asks for, or {@code null} if it asks for none. The
+     * client gives the last log line it has in the {@code after} parameter. When a browser reconnects
+     * by itself it repeats the URL, and the {@code Last-Event-ID} header has the last line it got.
+     */
+    private JobFollower follower(HttpExchange exchange) {
+        var request = new Request(exchange, Map.of(), query(exchange));
+        String jobId = request.query().get("job");
+        if (jobId == null || jobId.isEmpty()) {
+            return null;
+        }
+        try {
+            JobId.parse(jobId);
+        } catch (IllegalArgumentException e) {
+            throw badRequest("not a job id: " + jobId);
+        }
+        long after = request.longQuery("after", 0);
+        String lastEventId = exchange.getRequestHeaders().getFirst("Last-Event-ID");
+        if (lastEventId != null) {
+            try {
+                after = Math.max(after, Long.parseLong(lastEventId.strip()));
+            } catch (NumberFormatException e) {
+                // Not an id this stream sent.
+            }
+        }
+        return new JobFollower(api, jobId, Math.max(0, after));
+    }
+
+    /** Sends what changed about the followed job, if anything did. */
+    private boolean sendJobUpdate(OutputStream out, JobFollower follower) throws IOException {
+        Optional<JobUpdate> update = follower == null ? Optional.empty() : follower.poll();
+        if (update.isPresent()) {
+            write(out, "id: " + follower.lastSequence() + "\nevent: job\ndata: " + jsonMapper.toJson(update.get())
+                    + "\n\n");
+        }
+        return update.isPresent();
     }
 
     private Overview currentOverview() {

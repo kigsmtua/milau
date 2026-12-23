@@ -1,6 +1,6 @@
 # Dashboard
 
-`milau-dashboard` is a web dashboard for Milau jobs: a single-page UI and the JSON REST API behind it, with server-sent events for live counts. It runs on the JDK's built-in HTTP server, so it needs no web framework, and every request runs on its own virtual thread.
+`milau-dashboard` is a web dashboard for Milau jobs: a single-page UI and the JSON REST API behind it, with server-sent events for live updates. It runs on the JDK's built-in HTTP server, so it needs no web framework, and every request runs on its own virtual thread.
 
 ```java
 try (MilauDashboard dashboard = MilauDashboard.builder(storage)  // any JobStorage
@@ -25,17 +25,17 @@ To try it, `./gradlew :milau-dashboard:demo` starts it on http://localhost:8000 
 |---|---|---|
 | Overview | How many jobs each state holds, live; enqueued and processing jobs over the last minutes; the servers; the next recurring runs | |
 | Jobs | The jobs in one state, newest or oldest first, 20, 50 or 100 a page. Scheduled jobs show when they are due, processing jobs their worker, failed jobs their error | Requeue (retry) and delete the selected jobs |
-| Job | Its details, arguments and metadata, the failure with its stack trace, and every state it has been in, with the time spent in each | Requeue (retry) or delete it |
+| Job | Its [progress and log](job-logs.md), live while it runs; its details, arguments and metadata, the failure with its stack trace, and every state it has been in, with the time spent in each | Requeue (retry) or delete it |
 | Recurring jobs | Each recurring job's schedule, time zone, next run, queue and missed-run policy | Trigger a run now; delete it |
 | Servers | Each background job server's queues, workers, uptime and last heartbeat | |
 
-![A failed job: its error, details, arguments and state history](images/dashboard-job.webp)
+![A running job: its progress, details, arguments and log](images/dashboard-job-running.webp)
+
+![A failed job: its error, details, arguments, log and state history](images/dashboard-job.webp)
 
 ![Processing jobs in the dark theme](images/dashboard-jobs-dark.webp)
 
-The UI updates itself: the counts arrive as server-sent events, and the open page reloads its list when a count it shows changes. It has a light and a dark theme, and works on small screens. Its URLs use the fragment (`#/jobs/FAILED`), so a page can be bookmarked and the dashboard works under any path.
-
-Job logs and progress bars are not shown yet: the job model does not record them.
+The UI updates itself: the counts arrive as server-sent events, and the open page reloads its list when a count it shows changes. A job's page also follows the job itself: its progress bar moves and new log lines appear as the job writes them. It has a light and a dark theme, and works on small screens. Its URLs use the fragment (`#/jobs/FAILED`), so a page can be bookmarked and the dashboard works under any path.
 
 ## Options
 
@@ -47,7 +47,7 @@ Job logs and progress bars are not shown yet: the job model does not record them
 | `basicAuth(String, String)` | none | Requires HTTP basic authentication with this username and password, for the UI and the API. |
 | `allowedHosts(String...)` | none | Host names, without a port, that the dashboard answers for without basic authentication besides `localhost`, `127.0.0.1`, `[::1]` and the address it listens on, such as the `Host` a reverse proxy on the same machine forwards. Ignored with basic authentication. |
 | `readOnly(boolean)` | `false` | Refuses every change. The UI hides the actions. |
-| `liveUpdateInterval(Duration)` | 2 s | How often the counts are read while a browser has the dashboard open. |
+| `liveUpdateInterval(Duration)` | 2 s | How often the counts, and a job whose page is open, are read while a browser has the dashboard open. |
 | `jsonMapper(JsonMapper)` | `JacksonJsonMapper` | Writes the API's JSON and reads job arguments. |
 | `clock(Clock)` | system clock | Stamps the overview and triggered runs. |
 
@@ -82,7 +82,8 @@ Every path is under `<context path>api/v1/`. Answers are JSON, with times as ISO
 | `GET info` | `{apiVersion, readOnly, recurringJobs, user}`: whether the dashboard is read-only, whether the storage keeps recurring jobs, and the signed-in user or `null` |
 | `GET overview` | `{at, jobs: {SCHEDULED: n, ENQUEUED: n, ...}, servers, recurringJobs}`; `recurringJobs` is `null` when the storage keeps none |
 | `GET jobs?state=FAILED&offset=0&limit=20&order=newest` | One page of the jobs in a state: `{state, order, offset, limit, total, items}`. `state` is required; `order` is `newest` (the default) or `oldest`, by creation; `limit` is 1 to 1000, default 20 |
-| `GET jobs/{id}` | The job's detail: `{job, args, metadata, version, leaseExpiresAt, history, canRequeue, canDelete}` |
+| `GET jobs/{id}` | The job's detail: `{job, args, metadata, version, leaseExpiresAt, progress, history, canRequeue, canDelete}`. `progress` is `{done, total, percent, at}`, or `null` if the latest run reported none or the job is `SCHEDULED` or `ENQUEUED` |
+| `GET jobs/{id}/log?after=0&limit=1000` | The job's log, oldest line first: `{jobId, lines}`, each line `{sequence, attempt, at, level, message}`. `after` skips the lines up to that sequence; `limit` is 1 to 1000, default 1000, which is every line a job keeps |
 | `POST jobs/{id}/requeue` | Moves a SCHEDULED, SUCCEEDED, FAILED or DELETED job to ENQUEUED and answers its detail |
 | `DELETE jobs/{id}` | Moves a job that is not DELETED to DELETED and answers its detail. A PROCESSING job's server stops it at its next lease renewal |
 | `POST jobs/requeue`, `POST jobs/delete` | The same for 1 to 1000 jobs, with body `{"ids": ["01...", ...]}`. Answers `{changed, refused, results}`, one `{id, ok, state, error}` per id; one refused job does not stop the others |
@@ -91,7 +92,7 @@ Every path is under `<context path>api/v1/`. Answers are JSON, with times as ISO
 | `POST recurring-jobs/{id}/trigger` | Creates an ENQUEUED run now, outside the schedule: `{recurringJobId, jobId}` |
 | `DELETE recurring-jobs/{id}` | Deletes the recurring job; runs already made are kept. Answers 204 |
 | `GET servers` | The background job servers: `[{id, name, queues, workerCount, firstHeartbeatAt, lastHeartbeatAt}]` |
-| `GET events` | Server-sent events, below |
+| `GET events?job={id}&after=0` | Server-sent events, below. Both parameters are optional |
 
 A job in a list is `{id, name, type, queue, state, labels, attempt, maxRetries, createdAt, updatedAt, scheduledAt, owner, failure, recurringJobId}`, where `updatedAt` is when it entered its state, `scheduledAt` is set for a SCHEDULED job, `owner` for a PROCESSING job, and `failure` (`{type, message}`) for a FAILED job. A history entry is `{state, at, reason, scheduledAt, owner, attempt, failure}`, with the fields its state has, as in [job states](job-states.md); its `failure` has `details`, the stack trace.
 
@@ -110,6 +111,16 @@ retry: 3000
 event: overview
 data: {"at":"2026-12-21T12:46:22.606203Z","jobs":{"SCHEDULED":7,"ENQUEUED":43,...},"servers":2,"recurringJobs":4}
 ```
+
+With `?job={id}`, the stream also follows that job. It sends a `job` event at once, then one each time the job changes, reports progress or logs. `lines` holds the log lines since the previous event, starting after line `after`. The event's id is the last line sent, so a browser that reconnects continues from there. An unknown job sends no `job` events.
+
+```
+id: 15
+event: job
+data: {"id":"01a2...","state":"PROCESSING","version":2,"progress":{"done":2750,"total":12480,"percent":22,"at":"..."},"lines":[{"sequence":15,"attempt":1,"at":"...","level":"INFO","message":"..."}]}
+```
+
+Each stream that follows a job reads it at least once per `liveUpdateInterval`, or every 15 seconds if the interval is longer.
 
 However many browsers listen, the dashboard reads the counts once per `liveUpdateInterval`, on one virtual thread, and not at all while nobody listens. The counts are read in parallel, one virtual thread per state. Behind nginx, the stream's `X-Accel-Buffering: no` header turns off buffering for it.
 
