@@ -21,6 +21,15 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 | `findExpiredLeases(limit)` | Reads `PROCESSING` jobs whose lease has expired, earliest expiry first: the orphans of crashed servers. |
 | `purge(state, olderThan, limit)` | Removes for good up to `limit` `SUCCEEDED`, `FAILED` or `DELETED` jobs that entered their state at least `olderThan` ago. This is retention. Jobs that can still run cannot be purged. |
 
+A running job's [log and progress](job-logs.md) are stored beside it:
+
+| Operation | What it does |
+|---|---|
+| `appendLog(id, lines)` | Adds up to 1000 lines to the end of a job's log, numbering them on from the last line ever added. Keeps the job's latest 1000 lines. An unknown job fails with `JobNotFoundException`. |
+| `findLog(id, afterSequence, limit)` | Reads the lines numbered after `afterSequence`, oldest first. |
+| `saveProgress(id, progress)` | Replaces the job's progress, unless the stored one is a later attempt's. An unknown job fails with `JobNotFoundException`. |
+| `findProgress(id)` | Reads the progress last stored. |
+
 [Background job servers](background-job-server.md) also coordinate through storage:
 
 | Operation | What it does |
@@ -40,6 +49,7 @@ Every place Milau can keep jobs implements `io.github.kigsmtua.milau.core.storag
 4. **One time line.** All times come from the provider's `Clock`, so due times and lease expiry are judged consistently. The conformance suite drives that clock.
 5. **Thread-safe.** Providers are called from many threads, virtual or platform, at once.
 6. **One master.** `acquireMaster` is atomic: at most one server holds a valid master lease at any time, however many ask at once.
+7. **Logs and progress stay out of the job.** Writing them neither checks nor changes the job's version, so a job can log while its lease is renewed. `appendLog` is atomic: concurrent calls for one job neither share numbers nor mix their lines. Purging a job removes both.
 
 A lease that has expired can still be renewed, completed or failed while no other claim has taken the job. The version check proves nobody did, so the work is not thrown away.
 
@@ -78,7 +88,7 @@ class MyJobStorageConformanceTest extends JobStorageConformanceTest {
 
 A provider that implements `RecurringJobStorage` extends `RecurringJobStorageConformanceTest` instead, which adds the recurring job tests to the same suite, including racing schedulers that must make exactly one run per slot.
 
-The suite covers creation, bulk creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, expired leases, purging, the server registry, the master lease, and concurrency. Its concurrency tests run claimers on virtual threads and prove four things: no job is claimed twice while its lease is valid, every expired lease is retaken exactly once, racing writers of one version have exactly one winner, and servers that ask at once elect exactly one master.
+The suite covers creation, bulk creation, claim order, due times, lease expiry and renewal, every state-changing write, stale and unknown writes, paging, expired leases, purging, job logs and progress, the server registry, the master lease, and concurrency. Its concurrency tests run claimers on virtual threads and prove four things: no job is claimed twice while its lease is valid, every expired lease is retaken exactly once, racing writers of one version have exactly one winner, and servers that ask at once elect exactly one master.
 
 ## Providers
 

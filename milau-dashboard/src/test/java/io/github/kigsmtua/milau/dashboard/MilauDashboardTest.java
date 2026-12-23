@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
+import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLevel;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
@@ -28,6 +32,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -368,6 +373,62 @@ class MilauDashboardTest {
     }
 
     @Test
+    void streamsAFollowedJobsLogProgressAndState() throws Exception {
+        start(MilauDashboard.builder(storage).liveUpdateInterval(Duration.ofMillis(100)));
+        storage.create(TestJobs.enqueued("follow", Clock.systemUTC()));
+        Job job = storage.claim(new ClaimRequest("follow", "worker-1", 1, Duration.ofMinutes(5))).getFirst();
+        storage.appendLog(job.id(), List.of(line("seen"), line("missed")));
+        BlockingQueue<String> events = openEventStream("?job=" + job.id() + "&after=1", Map.of());
+
+        Map<String, Object> first = nextEvent(events, "job");
+        assertThat(first).containsEntry("id", job.id().toString()).containsEntry("state", "PROCESSING")
+                .containsEntry("progress", null);
+        assertThat(messages(first)).containsExactly("missed");
+
+        storage.saveProgress(job.id(), new JobProgress(1, 1, 4, Instant.now()));
+        Map<String, Object> progressed = nextEvent(events, "job");
+        assertThat(map(progressed.get("progress"))).containsEntry("percent", 25).containsEntry("total", 4);
+        assertThat(messages(progressed)).isEmpty();
+
+        storage.appendLog(job.id(), List.of(line("three\nlines\nlong")));
+        assertThat(messages(nextEvent(events, "job"))).containsExactly("three\nlines\nlong");
+
+        storage.complete(job);
+        assertThat(nextEvent(events, "job")).containsEntry("state", "SUCCEEDED");
+
+        // A browser that reconnects by itself says which line it got last.
+        BlockingQueue<String> again = openEventStream("?job=" + job.id() + "&after=1", Map.of("Last-Event-ID", "2"));
+        assertThat(messages(nextEvent(again, "job"))).containsExactly("three\nlines\nlong");
+        assertThat(get("api/v1/events?job=nope").statusCode()).isEqualTo(400);
+        assertThat(get("api/v1/events?job=" + job.id() + "&after=x").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void servesAJobsLogAndProgress() throws Exception {
+        start(MilauDashboard.builder(storage));
+        storage.create(TestJobs.enqueued("follow", Clock.systemUTC()));
+        Job job = storage.claim(new ClaimRequest("follow", "worker-1", 1, Duration.ofMinutes(5))).getFirst();
+        storage.appendLog(job.id(), List.of(line("one"), line("two")));
+        storage.saveProgress(job.id(), new JobProgress(1, 1, 2, Instant.now()));
+
+        assertThat(map(json(get("api/v1/jobs/" + job.id())).get("progress"))).containsEntry("percent", 50);
+        assertThat(messages(json(get("api/v1/jobs/" + job.id() + "/log")))).containsExactly("one", "two");
+        assertThat(messages(json(get("api/v1/jobs/" + job.id() + "/log?after=1&limit=5")))).containsExactly("two");
+        assertThat(get("api/v1/jobs/" + job.id() + "/log?after=x").statusCode()).isEqualTo(400);
+        assertThat(get("api/v1/jobs/" + job.id() + "/log?limit=4294967297").statusCode()).isEqualTo(400);
+        assertThat(get("api/v1/jobs/" + JobId.newId() + "/log").statusCode()).isEqualTo(404);
+    }
+
+    private static JobLogLine line(String message) {
+        return JobLogLine.of(1, Instant.now(), JobLogLevel.INFO, message);
+    }
+
+    /** The messages of a log's or an update's lines. */
+    private static List<Object> messages(Map<String, Object> log) {
+        return ((List<?>) log.get("lines")).stream().map(item -> map(item).get("message")).toList();
+    }
+
+    @Test
     void closingTheDashboardEndsOpenStreamsAndFreesThePort() throws Exception {
         start(MilauDashboard.builder(storage).port(0));
         int port = dashboard.port();
@@ -481,9 +542,14 @@ class MilauDashboardTest {
 
     /** Reads the event stream's lines on a virtual thread; the stream's end is {@link #END_OF_STREAM}. */
     private BlockingQueue<String> openEventStream() throws IOException, InterruptedException {
-        HttpResponse<Stream<String>> response = http.send(
-                HttpRequest.newBuilder(dashboard.uri().resolve("api/v1/events")).GET().build(),
-                HttpResponse.BodyHandlers.ofLines());
+        return openEventStream("", Map.of());
+    }
+
+    private BlockingQueue<String> openEventStream(String query, Map<String, String> headers)
+            throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(dashboard.uri().resolve("api/v1/events" + query)).GET();
+        headers.forEach(request::header);
+        HttpResponse<Stream<String>> response = http.send(request.build(), HttpResponse.BodyHandlers.ofLines());
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("text/event-stream; charset=utf-8");
         var lines = new LinkedBlockingQueue<String>();
@@ -499,17 +565,21 @@ class MilauDashboardTest {
     }
 
     private Map<String, Object> nextOverview(BlockingQueue<String> lines) throws InterruptedException {
+        return nextEvent(lines, "overview");
+    }
+
+    private Map<String, Object> nextEvent(BlockingQueue<String> lines, String name) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        boolean overviewEvent = false;
+        boolean wanted = false;
         while (System.nanoTime() < deadline) {
             String line = lines.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            assertThat(line).as("an overview event within 10 seconds").isNotNull().isNotEqualTo(END_OF_STREAM);
-            if (line.equals("event: overview")) {
-                overviewEvent = true;
-            } else if (overviewEvent && line.startsWith("data: ")) {
+            assertThat(line).as("an " + name + " event within 10 seconds").isNotNull().isNotEqualTo(END_OF_STREAM);
+            if (line.startsWith("event: ")) {
+                wanted = line.equals("event: " + name);
+            } else if (wanted && line.startsWith("data: ")) {
                 return map(json.fromJson(line.substring("data: ".length()), Map.class));
             }
         }
-        throw new AssertionError("no overview event within 10 seconds");
+        throw new AssertionError("no " + name + " event within 10 seconds");
     }
 }

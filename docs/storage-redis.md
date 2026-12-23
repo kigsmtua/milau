@@ -63,7 +63,8 @@ The braces make the prefix a hash tag, so all of a storage's keys are in one has
 
 | Key | Type | Holds |
 |---|---|---|
-| `{milau}:job:<id>` | hash | One job. The [job descriptor](job-descriptor.md)'s fields (`type`, `queue`, `name`, `args` as written, `labels` and `metadata` as JSON, `max_retries`, `created_at`); `state`, `version`, `attempt`; `lease_owner` and `lease_expires_at` while `PROCESSING`; `history`, every state change as JSON, the same as in PostgreSQL; `ready_at` and `updated_at` in epoch microseconds; `run_of` and `run_slot` for the run of a recurring job. |
+| `{milau}:job:<id>` | hash | One job. The [job descriptor](job-descriptor.md)'s fields (`type`, `queue`, `name`, `args` as written, `labels` and `metadata` as JSON, `max_retries`, `created_at`); `state`, `version`, `attempt`; `lease_owner` and `lease_expires_at` while `PROCESSING`; `history`, every state change as JSON, the same as in PostgreSQL; `ready_at` and `updated_at` in epoch microseconds; `run_of` and `run_slot` for the run of a recurring job; `log_sequence`, the number of the last [log](job-logs.md) line, and `progress_attempt`, `progress_done`, `progress_total` and `progress_at`. |
+| `{milau}:job-log:<id>` | list | The latest 1000 lines of a job's log, each as JSON. Purging the job removes it. |
 | `{milau}:state:<STATE>` | sorted set | The jobs in a state, all scored 0, so they sort by id, which is creation order. Pages by state come from here, and `ZCARD` gives the total. |
 | `{milau}:ready:<queue>` | sorted set | A queue's claimable jobs, scored by when they become claimable: an `ENQUEUED` job's enqueue time, a `SCHEDULED` job's due time, a `PROCESSING` job's lease expiry. |
 | `{milau}:leases` | sorted set | `PROCESSING` jobs, scored by lease expiry: finds orphaned jobs. |
@@ -84,6 +85,7 @@ Every change that touches more than one key is one Lua script, which Redis runs 
 - **Every other write** reads the job, applies the move to it, and runs a script that writes it only if it is still at the version read. Otherwise it fails with `JobVersionConflictException`. The script also moves the job between the indexes of its old and new state.
 - **Bulk create.** `createAll` stores up to 500 jobs in one script, which first checks that no id is taken. A larger batch is stored in steps of 500 as *staged* jobs: hashes that no claim or query sees and that expire after 24 hours. One last script then indexes them all at once. If a step finds a taken id, the batch's staged jobs are removed, so nothing of it is ever seen.
 - **Recurring runs.** One script checks the recurring job's version, skips any slot that already has a run in `recurring-runs`, stores the other runs' jobs, records their slots and moves the next run.
+- **Logs.** One script checks that the job exists, raises its `log_sequence`, appends the lines and trims the list to the latest 1000. A line's number follows from its place in the list. Neither logs nor progress touch the job's `version`.
 - **Master lease.** One script takes the lease only when there is no master, the caller is the master already, or the lease has expired.
 - **Virtual threads.** Jedis's calls block on a socket, which parks a virtual thread rather than pinning its carrier. No Java lock is held across a call. The concurrency tests claim from hundreds of virtual threads over several clients.
 

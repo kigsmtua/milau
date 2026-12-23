@@ -62,12 +62,22 @@ Version 3 adds [recurring jobs](scheduling.md):
 | `milau_recurring_jobs` | One row per recurring job: its `id`, the schedule's text and `zone` (null for an interval), the run template (`type`, `queue`, `name`, `args`, `labels`, `metadata`, `max_retries`), `missed_run_policy`, `next_run_at`, `created_at`, `updated_at` and `version`. Indexed on `(next_run_at, id)` to find due ones. |
 | `milau_recurring_runs` | One row per run: `recurring_job_id`, `slot` and `job_id`. Its primary key `(recurring_job_id, slot)` is what keeps a slot to one run. Rows go when their recurring job or their job is deleted. |
 
+Version 4 adds [job logs and progress](job-logs.md):
+
+| Object | Holds |
+|---|---|
+| `milau_job_output` | One row per job that logged or reported progress: `job_id`, `last_log_sequence`, and `progress_attempt`, `progress_done`, `progress_total` and `progress_at`. It is apart from `milau_jobs`, so logging never rewrites the job's row. |
+| `milau_job_logs` | One row per line kept: `job_id`, `sequence`, `attempt`, `logged_at`, `level` and `message`, with the primary key `(job_id, sequence)`. |
+
+Rows of both go when their job is deleted.
+
 ## How claims and writes work
 
 - **Claim.** In one transaction, select the queue's jobs with `ready_at <= now`, ordered by `ready_at, id`, with `FOR UPDATE SKIP LOCKED`; move each with `Job.claim`; update them; commit. Rows that another claim has locked are skipped, not waited for, so concurrent claimers on any number of nodes never take the same job and never block each other. The row locks last only for the claim's transaction. Afterwards the lease keeps the job from other claimers, because its `ready_at` is the lease expiry.
 - **Every other write** reads the job, applies the move to it, and updates the row `where id = ? and version = ?`. A writer that raced it changes the version, so the update matches no row and the write fails with `JobVersionConflictException` instead of overwriting.
 - **Bulk create.** `createAll` inserts multi-row `INSERT … ON CONFLICT (id) DO NOTHING RETURNING id` statements of up to 500 jobs, in one transaction. A missing id in the result means it was taken: the transaction rolls back and nothing is stored.
 - **Recurring runs.** In one transaction, lock the recurring job's row, check its version, insert each slot into `milau_recurring_runs` with `ON CONFLICT DO NOTHING` (a conflict means the slot has its run: roll back), insert the runs' jobs, and move `next_run_at`.
+- **Logs.** In one transaction, raise `last_log_sequence`, which locks the job's row in `milau_job_output` so concurrent writers number their lines one after the other; insert the lines; and delete those beyond the latest 1000.
 - **Virtual threads.** The provider holds no Java lock across a JDBC call, so blocking on the database never pins a virtual thread's carrier. The concurrency tests claim from hundreds of virtual threads over several connection pools.
 
 ## Creating jobs in your own transaction

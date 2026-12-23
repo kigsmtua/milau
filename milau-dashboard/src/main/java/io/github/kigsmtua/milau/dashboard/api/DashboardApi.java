@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -208,6 +209,49 @@ public final class DashboardApi {
     public JobDetail job(String id) {
         JobId jobId = parseJobId(id);
         return detail(storage.find(jobId).orElseThrow(() -> jobNotFound(id)));
+    }
+
+    /**
+     * Reads a job's log, oldest line first.
+     *
+     * @param id the job's id
+     * @param after reads only lines with a higher sequence; 0 reads from the oldest line kept
+     * @param limit the most lines to return, from 1 to {@link PageRequest#MAX_LIMIT}, which is enough
+     *     for every line a job keeps
+     * @return the lines, possibly none
+     * @throws DashboardApiException {@link DashboardApiException.Reason#BAD_REQUEST} if the id is not
+     *     a UUIDv7 or a number is out of range, {@link DashboardApiException.Reason#NOT_FOUND} if there
+     *     is no such job
+     */
+    public JobLog log(String id, long after, int limit) {
+        JobId jobId = parseJobId(id);
+        if (after < 0 || limit < 1 || limit > PageRequest.MAX_LIMIT) {
+            throw new DashboardApiException(DashboardApiException.Reason.BAD_REQUEST,
+                    "after must not be negative and limit must be 1 to " + PageRequest.MAX_LIMIT
+                            + ", got after " + after + " and limit " + limit);
+        }
+        List<LogLineView> lines = logLines(jobId, after, limit);
+        if (lines.isEmpty() && storage.find(jobId).isEmpty()) {
+            throw jobNotFound(id);
+        }
+        return new JobLog(jobId.toString(), lines);
+    }
+
+    /**
+     * Reads what changes about a job while it runs, for a client that follows it.
+     *
+     * @param id the job's id
+     * @param after the sequence of the last log line the client has, or 0
+     * @return the job's state and progress and every later log line, or empty if there is no such job
+     * @throws DashboardApiException {@link DashboardApiException.Reason#BAD_REQUEST} if the id is not
+     *     a UUIDv7
+     */
+    public Optional<JobUpdate> jobUpdate(String id, long after) {
+        JobId jobId = parseJobId(id);
+        // The job is read first: a server stores a job's last lines before its outcome, so an update
+        // that shows a finished job also has its whole log.
+        return storage.find(jobId).map(job -> new JobUpdate(jobId.toString(), job.state().name(), job.version(),
+                progress(job), logLines(jobId, after, PageRequest.MAX_LIMIT)));
     }
 
     /**
@@ -447,9 +491,22 @@ public final class DashboardApi {
                 job.metadata(),
                 job.version(),
                 job.lease() == null ? null : job.lease().expiresAt().toString(),
+                progress(job),
                 job.history().stream().map(HistoryEntry::of).toList(),
                 !readOnly && JobAction.REQUEUE.refusal(job) == null,
                 !readOnly && JobAction.DELETE.refusal(job) == null);
+    }
+
+    /** The progress of the job's latest attempt; an earlier attempt's says nothing about this one. */
+    private ProgressView progress(Job job) {
+        return storage.findProgress(job.id())
+                .filter(progress -> progress.attempt() == job.attempt())
+                .map(ProgressView::of)
+                .orElse(null);
+    }
+
+    private List<LogLineView> logLines(JobId id, long after, int limit) {
+        return storage.findLog(id, after, limit).stream().map(LogLineView::of).toList();
     }
 
     private static JobPage jobPage(JobState state, Order order, int offset, int limit, long total, List<Job> jobs) {

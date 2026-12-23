@@ -990,6 +990,120 @@ a.job-name:hover {
   margin-top: 6px;
 }
 
+.progress-card {
+  --fill: var(--accent);
+}
+.progress-card.state-succeeded {
+  --fill: var(--good);
+}
+.progress-card.state-failed,
+.progress-card.state-deleted {
+  --fill: var(--text-3);
+}
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.progress-head .small {
+  margin-left: auto;
+}
+.progress-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--neutral-wash);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--fill);
+  transition: width 0.4s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill {
+    transition: none;
+  }
+}
+
+.log-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.log {
+  max-height: 420px;
+  overflow: auto;
+  padding: 8px 0;
+  background: var(--surface-2);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.log-note {
+  margin: 0;
+  padding: 2px 14px 6px;
+  color: var(--text-2);
+  font-family: var(--font);
+}
+.log-attempt {
+  margin: 6px 14px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-weight: 600;
+}
+.log-attempt:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.log-line {
+  display: grid;
+  grid-template-columns: max-content 5ch minmax(0, 1fr);
+  gap: 12px;
+  padding: 1px 14px;
+}
+.log-line time {
+  color: var(--text-2);
+}
+.log-level {
+  font-weight: 600;
+  color: var(--text-2);
+}
+.log-info .log-level {
+  color: var(--accent-text);
+}
+.log-warn .log-level {
+  color: var(--warning-text);
+}
+.log-error .log-level {
+  color: var(--critical-text);
+}
+.log-warn {
+  background: var(--warning-wash);
+}
+.log-error {
+  background: var(--critical-wash);
+}
+.log-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .log-line {
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0 12px;
+    padding-block: 3px;
+  }
+  .log-message {
+    grid-column: 1 / -1;
+  }
+}
+
 .timeline {
   list-style: none;
   margin: 0;

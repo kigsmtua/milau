@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.kigsmtua.milau.core.job.Job;
 import io.github.kigsmtua.milau.core.job.JobFailure;
 import io.github.kigsmtua.milau.core.job.JobId;
+import io.github.kigsmtua.milau.core.job.JobLogLevel;
+import io.github.kigsmtua.milau.core.job.JobLogLine;
+import io.github.kigsmtua.milau.core.job.JobProgress;
 import io.github.kigsmtua.milau.core.job.JobState;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
 import io.github.kigsmtua.milau.core.recurring.MissedRunPolicy;
@@ -189,6 +192,37 @@ class DashboardApiTest {
         assertThat(detail.leaseExpiresAt()).isEqualTo(START.plus(Duration.ofMinutes(5)).toString());
         assertThat(detail.canRequeue()).isFalse();
         assertThat(detail.canDelete()).isTrue();
+    }
+
+    @Test
+    void jobDetailHasTheProgressOfTheLatestAttemptOnly() {
+        Job job = claimOne();
+        assertThat(api.job(job.id().toString()).progress()).isNull();
+        storage.saveProgress(job.id(), new JobProgress(1, 2, 3, START));
+
+        assertThat(api.job(job.id().toString()).progress()).isEqualTo(new ProgressView(2, 3, 66, START.toString()));
+
+        storage.enqueue(job, "retry");
+        ClaimRequest claim = new ClaimRequest(job.queue(), "worker-1", 1, Duration.ofMinutes(5));
+        assertThat(storage.claim(claim).getFirst().attempt()).isEqualTo(2);
+        assertThat(api.job(job.id().toString()).progress()).isNull();
+    }
+
+    @Test
+    void aJobsLogIsReadFromAnyLineOn() {
+        Job job = enqueue(1).getFirst();
+        String id = job.id().toString();
+        assertThat(api.log(id, 0, 1000)).isEqualTo(new JobLog(id, List.of()));
+        storage.appendLog(job.id(), List.of(
+                JobLogLine.of(1, START, JobLogLevel.INFO, "one"), JobLogLine.of(1, START, JobLogLevel.WARN, "two")));
+
+        assertThat(api.log(id, 1, 1000).lines())
+                .containsExactly(new LogLineView(2, 1, START.toString(), "WARN", "two"));
+        assertThat(api.log(id, 0, 1).lines()).extracting(LogLineView::message).containsExactly("one");
+        assertRefused(() -> api.log(id, -1, 10), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log(id, 0, 1001), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log("nope", 0, 10), Reason.BAD_REQUEST);
+        assertRefused(() -> api.log(JobId.newId(clock).toString(), 0, 10), Reason.NOT_FOUND);
     }
 
     @Test

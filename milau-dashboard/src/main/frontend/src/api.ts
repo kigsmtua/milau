@@ -50,12 +50,42 @@ export interface HistoryEntry {
   failure: Failure | null;
 }
 
+export interface Progress {
+  done: number;
+  total: number;
+  percent: number;
+  at: string;
+}
+
+export interface LogLine {
+  sequence: number;
+  attempt: number;
+  at: string;
+  level: "DEBUG" | "INFO" | "WARN" | "ERROR";
+  message: string;
+}
+
+export interface JobLog {
+  jobId: string;
+  lines: LogLine[];
+}
+
+/** What changed about a followed job: the data of the event stream's "job" events. */
+export interface JobUpdate {
+  id: string;
+  state: JobState;
+  version: number;
+  progress: Progress | null;
+  lines: LogLine[];
+}
+
 export interface JobDetail {
   job: JobSummary;
   args: unknown;
   metadata: Record<string, string>;
   version: number;
   leaseExpiresAt: string | null;
+  progress: Progress | null;
   history: HistoryEntry[];
   canRequeue: boolean;
   canDelete: boolean;
@@ -173,6 +203,7 @@ export const api = {
   jobs: (state: JobState, offset: number, limit: number, order: Order) =>
     call<JobPage>("GET", `jobs?state=${state}&offset=${offset}&limit=${limit}&order=${order}`),
   job: (jobId: string) => call<JobDetail>("GET", `jobs/${id(jobId)}`),
+  log: (jobId: string, after: number) => call<JobLog>("GET", `jobs/${id(jobId)}/log?after=${after}`),
   requeue: (jobId: string) => call<JobDetail>("POST", `jobs/${id(jobId)}/requeue`),
   delete: (jobId: string) => call<JobDetail>("DELETE", `jobs/${id(jobId)}`),
   requeueAll: (ids: string[]) => call<BulkResult>("POST", "jobs/requeue", { ids }),
@@ -184,4 +215,6 @@ export const api = {
   servers: () => call<Server[]>("GET", "servers"),
 };
 
-export const EVENTS_URL = BASE + "events";
+/** The event stream's URL; with a job, the stream also follows that job from after a line of its log. */
+export const eventsUrl = (job: { id: string; after: number } | null) =>
+  BASE + "events" + (job ? `?job=${id(job.id)}&after=${job.after}` : "");

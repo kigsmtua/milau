@@ -43,6 +43,11 @@ final class LiveUpdates implements AutoCloseable {
         this.poller = Thread.ofVirtual().name("milau-dashboard-live-updates").unstarted(this::poll);
     }
 
+    /** How often the overview is read. */
+    Duration interval() {
+        return interval;
+    }
+
     void start() {
         poller.start();
     }
