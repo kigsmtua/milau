@@ -23,6 +23,7 @@ nav:
       - PostgreSQL: storage-postgres.md
       - Redis: storage-redis.md
   - Reference:
+      - Benchmarks: benchmarks.md
       - Job states: job-states.md
       - Job descriptor: job-descriptor.md
       - Storage SPI: storage-spi.md

@@ -42,4 +42,6 @@ include(
     "milau-test-fixtures",
     // Not published: a sample application of the Spring Boot starter.
     "milau-spring-boot-sample",
+    // Not published: the load harness behind docs/benchmarks.md.
+    "milau-benchmarks",
 )

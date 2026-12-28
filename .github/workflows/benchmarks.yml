@@ -1,0 +1,38 @@
+name: Benchmarks
+
+# Started by hand only: benchmarks take too long for CI, and a shared runner's numbers vary from run to
+# run. docs/benchmarks.md holds the published results, which come from one known machine.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Benchmarks on JDK 25
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Testcontainers starts PostgreSQL and Redis through the runner's Docker.
+      - name: Run the benchmarks
+        run: ./gradlew :milau-benchmarks:benchmark
+
+      - name: Upload the results
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results
+          path: milau-benchmarks/build/benchmark-results/
