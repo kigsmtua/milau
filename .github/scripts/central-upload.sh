@@ -12,8 +12,8 @@ set -euo pipefail
 
 bundle=$1
 name=$2
-api=${CENTRAL_API:-https://central.sonatype.com/api/v1/publisher}
-poll_seconds=${CENTRAL_POLL_SECONDS:-10}
+api=https://central.sonatype.com/api/v1/publisher
+poll_seconds=10
 polls=90
 
 token=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 | tr -d '\n')
