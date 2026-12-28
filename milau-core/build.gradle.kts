@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
     // Compiles the Kotlin half of the lambda corpus (src/test/kotlin). The published jar has no
     // Kotlin code and no Kotlin dependency.
     alias(libs.plugins.kotlin.jvm)
