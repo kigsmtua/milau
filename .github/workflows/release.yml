@@ -63,12 +63,6 @@ jobs:
           ORG_GRADLE_PROJECT_signingPassword: ${{ secrets.SIGNING_PASSWORD }}
         run: ./gradlew --no-configuration-cache centralBundle "-Pmilau.releaseTag=$GITHUB_REF_NAME"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: maven-central-bundle
-          path: build/central/*.zip
-          if-no-files-found: error
-
       - name: Upload the bundle and wait for its validation
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
