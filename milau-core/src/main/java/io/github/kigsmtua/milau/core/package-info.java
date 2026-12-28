@@ -11,8 +11,5 @@
  *       local development.
  *   <li>{@link io.github.kigsmtua.milau.core.server}: the background job server that runs jobs.
  * </ul>
- *
- * <p>The package root follows the placeholder {@code milauGroup} and will move with it once the
- * organisation domain is decided.
  */
 package io.github.kigsmtua.milau.core;

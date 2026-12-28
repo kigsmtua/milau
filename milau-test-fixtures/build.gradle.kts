@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
 }
 
 description = "Milau test fixtures: the storage conformance suite every storage provider extends, and helpers for chaos-testing job servers."
