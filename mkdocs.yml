@@ -15,6 +15,9 @@ nav:
       - Lambda jobs: lambda-jobs.md
       - Job logs and progress: job-logs.md
       - Dashboard: dashboard.md
+      - Metrics: metrics.md
+      - Tracing: tracing.md
+      - JMX: jmx.md
       - Spring Boot: spring-boot.md
   - Storage:
       - PostgreSQL: storage-postgres.md

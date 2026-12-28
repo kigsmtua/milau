@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
 }
 
 description = "Micrometer metrics for Milau: jobs, the background job server and storage calls."

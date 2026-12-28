@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
 }
 
 description = "OpenTelemetry tracing for Milau: a span per job execution, in the trace that created the job."
