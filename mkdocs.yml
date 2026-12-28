@@ -1,0 +1,62 @@
+site_name: Milau
+site_description: Distributed background jobs for the JVM, stored in PostgreSQL, Redis or memory.
+site_url: https://kigsmtua.github.io/milau/
+repo_url: https://github.com/kigsmtua/milau
+repo_name: kigsmtua/milau
+edit_uri: edit/master/docs/
+copyright: Copyright 2018-2026 John Kiragu. Apache License, Version 2.0.
+strict: true
+
+nav:
+  - Home: index.md
+  - Using Milau:
+      - Background job server: background-job-server.md
+      - Scheduling: scheduling.md
+      - Lambda jobs: lambda-jobs.md
+      - Job logs and progress: job-logs.md
+      - Dashboard: dashboard.md
+      - Spring Boot: spring-boot.md
+  - Storage:
+      - PostgreSQL: storage-postgres.md
+      - Redis: storage-redis.md
+  - Reference:
+      - Job states: job-states.md
+      - Job descriptor: job-descriptor.md
+      - Storage SPI: storage-spi.md
+  - Changelog: changelog.md
+
+theme:
+  name: material
+  features:
+    - content.action.edit
+    - content.code.copy
+    - navigation.footer
+    - navigation.indexes
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  # Pulls the changelog, and parts of the README, into the site, so they are written once.
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true

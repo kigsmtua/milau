@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
 }
 
 description = "Milau storage provider for Redis 7 and later."

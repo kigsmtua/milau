@@ -31,7 +31,7 @@ class SignupController {
 }
 ```
 
-The [sample application](../milau-spring-boot-sample) does exactly this on PostgreSQL, with a recurring job, health and metrics. `./gradlew :milau-spring-boot-sample:bootTestRun` runs it against a PostgreSQL in a container; its integration test runs in the build.
+The [sample application](https://github.com/kigsmtua/milau/tree/master/milau-spring-boot-sample) does exactly this on PostgreSQL, with a recurring job, health and metrics. `./gradlew :milau-spring-boot-sample:bootTestRun` runs it against a PostgreSQL in a container; its integration test runs in the build.
 
 ## What the starter configures
 
