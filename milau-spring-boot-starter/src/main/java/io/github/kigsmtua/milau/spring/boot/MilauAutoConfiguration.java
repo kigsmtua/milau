@@ -10,7 +10,9 @@ import io.github.kigsmtua.milau.core.lambda.JobActivator;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
 import java.time.Clock;
+import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -55,6 +57,8 @@ import org.springframework.context.annotation.Import;
     MilauServerConfiguration.class})
 public final class MilauAutoConfiguration {
 
+    static final String STORAGE_METRICS = "milauStorageMetrics";
+
     /** Creates the auto-configuration; Spring calls this. */
     public MilauAutoConfiguration() {
     }
@@ -75,15 +79,17 @@ public final class MilauAutoConfiguration {
      *
      * @param storage where jobs are stored
      * @param jsonMapper writes args
-     * @param decorators wrap the storage
+     * @param storageMetrics measures the storage, when metrics are on
      * @param filters change the options of the jobs the client creates
      * @return the client
      */
     @Bean
     @ConditionalOnMissingBean
     public JobClient jobClient(JobStorage storage, JsonMapper jsonMapper,
-            ObjectProvider<JobStorageDecorator> decorators, ObjectProvider<JobClientFilter> filters) {
-        JobClient client = new JobClient(DecoratedStorage.of(storage, decorators), jsonMapper, Clock.systemUTC());
+            @Qualifier(STORAGE_METRICS) ObjectProvider<UnaryOperator<JobStorage>> storageMetrics,
+            ObjectProvider<JobClientFilter> filters) {
+        JobStorage measured = storageMetrics.getIfAvailable(UnaryOperator::identity).apply(storage);
+        JobClient client = new JobClient(measured, jsonMapper, Clock.systemUTC());
         for (JobClientFilter filter : filters.orderedStream().toList()) {
             client = client.withFilter(filter);
         }
@@ -95,16 +101,16 @@ public final class MilauAutoConfiguration {
      *
      * @param storage where recurring jobs are stored
      * @param jsonMapper writes args
-     * @param decorators wrap the storage
+     * @param storageMetrics measures the storage, when metrics are on
      * @return the client
      */
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnBean(RecurringJobStorage.class)
     public RecurringJobClient recurringJobClient(RecurringJobStorage storage, JsonMapper jsonMapper,
-            ObjectProvider<JobStorageDecorator> decorators) {
-        return new RecurringJobClient(
-                (RecurringJobStorage) DecoratedStorage.of(storage, decorators), jsonMapper, Clock.systemUTC());
+            @Qualifier(STORAGE_METRICS) ObjectProvider<UnaryOperator<JobStorage>> storageMetrics) {
+        JobStorage measured = storageMetrics.getIfAvailable(UnaryOperator::identity).apply(storage);
+        return new RecurringJobClient((RecurringJobStorage) measured, jsonMapper, Clock.systemUTC());
     }
 
     /**

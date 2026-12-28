@@ -133,8 +133,6 @@ With Micrometer on the classpath, the starter sets up every meter of [`milau-mic
 
 The counters and storage timers cover the starter's `JobClient`, `RecurringJobClient` and `BackgroundJobServer`. The `JobStorage` bean itself is not wrapped, so you can still inject it as a `PostgresJobStorage`, and calls you make on it are not measured. To measure a client, server or dashboard of your own, give it `milauMetrics.instrument(storage)`.
 
-To wrap the storage those three use in your own way, define a `JobStorageDecorator` bean.
-
 ## Tracing
 
 Add `milau-opentelemetry` and define a `MilauTracing` bean. It is both a `JobClientFilter` and a `JobFilter`, so the starter adds it to the client and the server; see [tracing](tracing.md).

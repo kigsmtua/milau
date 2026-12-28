@@ -47,7 +47,7 @@ Each step adds its own meters, so leave out what you do not need.
 | `milau.jobs.processing` | timer | `queue`, `type`, `outcome` | How long each attempt ran: the filters after this one and the handler. `outcome` is `success` or `failure`. |
 | `milau.jobs.queue.latency` | timer | `queue`, `type` | How long each job was ready to run before a server claimed it. A scheduled job or a retry counts from when it was due. A job taken over from a crashed server is left out. |
 
-**From `monitor(server)`**, for this application's servers together:
+**From `monitor(server)`**, for this application's servers together, without those that are closed:
 
 | Meter | Type | What |
 |---|---|---|

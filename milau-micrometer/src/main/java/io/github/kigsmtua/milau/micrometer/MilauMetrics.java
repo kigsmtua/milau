@@ -6,6 +6,7 @@ import io.github.kigsmtua.milau.core.job.StateChange;
 import io.github.kigsmtua.milau.core.monitoring.StorageCounts;
 import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
 import io.github.kigsmtua.milau.core.server.JobFilter;
+import io.github.kigsmtua.milau.core.server.ServerState;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
 import io.micrometer.core.instrument.Gauge;
@@ -79,7 +80,7 @@ import java.util.function.ToDoubleFunction;
  * </table>
  *
  * <p>The server gauges cover every monitored server of the application together: the counts are sums,
- * and {@code master} and {@code paused} are 1 if any server is.
+ * and {@code master} and {@code paused} are 1 if any server is. A closed server no longer counts.
  *
  * <p>Events are recorded in the registries bound at the time, so bind a registry before jobs run.
  * Thread-safe.
@@ -152,8 +153,10 @@ public final class MilauMetrics implements MeterBinder, JobFilter {
             if (servers.contains(server)) {
                 return;
             }
+            boolean first = servers.isEmpty();
+            servers.removeIf(MilauMetrics::isStopped);
             servers.add(server);
-            if (servers.size() == 1) {
+            if (first) {
                 registries.forEach(this::registerServerGauges);
             }
         } finally {
@@ -196,7 +199,7 @@ public final class MilauMetrics implements MeterBinder, JobFilter {
         serverGauge("milau.server.workers", "Jobs this application's background job server can run at once",
                 MilauMetrics::workers).baseUnit("workers").register(registry);
         serverGauge("milau.server.workers.utilization", "Running jobs as a share of the workers, from 0 to 1",
-                all -> running(all) / workers(all)).register(registry);
+                all -> all.isEmpty() ? 0 : running(all) / workers(all)).register(registry);
         serverGauge("milau.server.master", "1 while this application's background job server is the master",
                 all -> all.stream().anyMatch(BackgroundJobServer::isMaster) ? 1 : 0).register(registry);
         serverGauge("milau.server.paused", "1 while this application's background job server is paused",
@@ -205,7 +208,14 @@ public final class MilauMetrics implements MeterBinder, JobFilter {
 
     private Gauge.Builder<List<BackgroundJobServer>> serverGauge(
             String name, String description, ToDoubleFunction<List<BackgroundJobServer>> value) {
-        return Gauge.builder(name, servers, value).description(description).strongReference(true);
+        return Gauge.builder(name, servers,
+                        all -> value.applyAsDouble(all.stream().filter(server -> !isStopped(server)).toList()))
+                .description(description)
+                .strongReference(true);
+    }
+
+    private static boolean isStopped(BackgroundJobServer server) {
+        return server.state() == ServerState.STOPPED;
     }
 
     private static double running(List<BackgroundJobServer> servers) {

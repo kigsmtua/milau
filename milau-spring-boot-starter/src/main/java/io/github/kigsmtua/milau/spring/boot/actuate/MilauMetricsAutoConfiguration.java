@@ -3,10 +3,10 @@ package io.github.kigsmtua.milau.spring.boot.actuate;
 import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.micrometer.MilauMetrics;
-import io.github.kigsmtua.milau.spring.boot.JobStorageDecorator;
 import io.github.kigsmtua.milau.spring.boot.MilauAutoConfiguration;
 import io.github.kigsmtua.milau.spring.boot.MilauProperties;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -20,7 +20,7 @@ import org.springframework.core.annotation.Order;
 
 /**
  * Milau's Micrometer metrics, {@link MilauMetrics}, when Micrometer is on the classpath. Spring Boot
- * binds them to its meter registries. They measure the application's server and the storage calls of
+ * binds them to its meter registries. They measure the application's servers and the storage calls of
  * the auto-configured clients and server. Turn them off with {@code milau.metrics.enabled=false}.
  */
 @AutoConfiguration(after = MilauAutoConfiguration.class)
@@ -49,13 +49,13 @@ public final class MilauMetricsAutoConfiguration {
     }
 
     @Bean
-    JobStorageDecorator milauStorageMetrics(MilauMetrics metrics) {
+    UnaryOperator<JobStorage> milauStorageMetrics(MilauMetrics metrics) {
         return metrics::instrument;
     }
 
-    /** Runs once the server exists: the server needs the metrics first, as one of its filters. */
+    /** Runs once the servers exist: the starter's server needs the metrics first, as one of its filters. */
     @Bean
-    SmartInitializingSingleton milauServerMetrics(MilauMetrics metrics, ObjectProvider<BackgroundJobServer> server) {
-        return () -> server.ifAvailable(metrics::monitor);
+    SmartInitializingSingleton milauServerMetrics(MilauMetrics metrics, ObjectProvider<BackgroundJobServer> servers) {
+        return () -> servers.orderedStream().forEach(metrics::monitor);
     }
 }

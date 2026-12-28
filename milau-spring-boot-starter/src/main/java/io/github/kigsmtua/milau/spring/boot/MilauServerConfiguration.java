@@ -8,7 +8,9 @@ import io.github.kigsmtua.milau.core.server.JobFilter;
 import io.github.kigsmtua.milau.core.server.RetryFilter;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -28,9 +30,12 @@ class MilauServerConfiguration {
     @Bean(destroyMethod = "close")
     BackgroundJobServer milauBackgroundJobServer(JobStorage storage, JobHandlerRegistry handlers,
             JobActivator jobActivator, JsonMapper jsonMapper, ObjectProvider<JobFilter> filters,
-            ObjectProvider<JobStorageDecorator> decorators, MilauProperties properties) {
+            @Qualifier(MilauAutoConfiguration.STORAGE_METRICS) ObjectProvider<UnaryOperator<JobStorage>>
+                    storageMetrics,
+            MilauProperties properties) {
         MilauProperties.Server settings = properties.getBackgroundJobServer();
-        BackgroundJobServer.Builder builder = BackgroundJobServer.builder(DecoratedStorage.of(storage, decorators), handlers)
+        JobStorage measured = storageMetrics.getIfAvailable(UnaryOperator::identity).apply(storage);
+        BackgroundJobServer.Builder builder = BackgroundJobServer.builder(measured, handlers)
                 .queues(settings.getQueues())
                 .jobActivator(jobActivator)
                 .jsonMapper(jsonMapper);

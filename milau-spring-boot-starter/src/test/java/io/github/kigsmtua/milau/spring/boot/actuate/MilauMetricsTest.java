@@ -4,12 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.kigsmtua.milau.core.client.JobClient;
 import io.github.kigsmtua.milau.core.client.JobHandler;
+import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
 import io.github.kigsmtua.milau.core.client.JobRequest;
 import io.github.kigsmtua.milau.core.client.JobType;
 import io.github.kigsmtua.milau.core.client.RecurringJobClient;
 import io.github.kigsmtua.milau.core.schedule.Schedule;
 import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
 import io.github.kigsmtua.milau.core.server.JobFilter;
+import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
 import io.github.kigsmtua.milau.micrometer.MilauMetrics;
 import io.github.kigsmtua.milau.spring.boot.MilauAutoConfiguration;
@@ -91,6 +93,17 @@ class MilauMetricsTest {
     }
 
     @Test
+    void monitorsEveryServerOfTheApplication() {
+        runner.withUserConfiguration(TwoServersConfig.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            var registry = new SimpleMeterRegistry();
+            context.getBean(MilauMetrics.class).bindTo(registry);
+
+            assertThat(registry.get("milau.server.workers").gauge().value()).isEqualTo(5);
+        });
+    }
+
+    @Test
     void backsOffWithoutMicrometer() {
         runner.withClassLoader(new FilteredClassLoader("io.micrometer")).run(context -> {
             assertThat(context).hasNotFailed();
@@ -153,6 +166,19 @@ class MilauMetricsTest {
         @Bean
         JobFilter otherFilter() {
             return new JobFilter() {};
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoServersConfig {
+        @Bean
+        BackgroundJobServer mailServer(JobStorage storage, JobHandlerRegistry handlers) {
+            return BackgroundJobServer.builder(storage, handlers).queues("mail").workerCount(2).build();
+        }
+
+        @Bean
+        BackgroundJobServer reportServer(JobStorage storage, JobHandlerRegistry handlers) {
+            return BackgroundJobServer.builder(storage, handlers).queues("reports").workerCount(3).build();
         }
     }
 

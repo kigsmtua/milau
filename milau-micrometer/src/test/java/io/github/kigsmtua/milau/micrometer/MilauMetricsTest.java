@@ -173,6 +173,42 @@ class MilauMetricsTest {
     }
 
     @Test
+    void aClosedServerNoLongerCounts() throws Exception {
+        var started = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var handlers = JobHandlerRegistry.builder().register(Work.class, (request, context) -> {
+            started.countDown();
+            release.await();
+        }).build();
+        var storage = new InMemoryJobStorage();
+        var metrics = new MilauMetrics(storage);
+        metrics.bindTo(registry);
+        var closed = server(storage, handlers, "default", 2);
+        metrics.monitor(closed);
+        closed.start();
+        closed.pause();
+        assertThat(gauge(registry, "milau.server.paused")).isEqualTo(1);
+
+        closed.close();
+
+        assertThat(gauge(registry, "milau.server.workers")).isZero();
+        assertThat(gauge(registry, "milau.server.workers.utilization")).isZero();
+        assertThat(gauge(registry, "milau.server.paused")).isZero();
+
+        try (var replacement = server(storage, handlers, "default", 2)) {
+            metrics.monitor(replacement);
+            replacement.start();
+            new JobClient(storage).enqueueAll(List.of(new Work(0), new Work(0)));
+            assertThat(started.await(20, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(gauge(registry, "milau.server.workers")).isEqualTo(2);
+            assertThat(gauge(registry, "milau.server.workers.utilization")).isEqualTo(1);
+            assertThat(gauge(registry, "milau.server.paused")).isZero();
+            release.countDown();
+        }
+    }
+
+    @Test
     void measuresHowLongAJobWasReadyBeforeItWasClaimed() {
         var clock = new MutableClock(Instant.parse("2026-12-28T09:00:00Z"));
         var storage = new InMemoryJobStorage(clock);
