@@ -4,7 +4,7 @@
 
 ## Setup
 
-Add the starter and the storage module you want. The starter brings `milau-core`; it does not bring Spring Boot, a storage module, actuator or Micrometer, so it works with whatever the application already has.
+Add the starter and the storage module you want. The starter brings `milau-core` and `milau-micrometer`; it does not bring Spring Boot, a storage module, actuator or Micrometer, so it works with whatever the application already has.
 
 ```kotlin
 dependencies {
@@ -41,13 +41,13 @@ Every bean backs off when the application defines its own of the same type.
 |---|---|
 | `JobStorage` | Chosen by `milau.storage.type`; see [storage](#storage). |
 | `JsonMapper` | Milau's `JacksonJsonMapper`. |
-| `JobClient` | Creates jobs. |
+| `JobClient` | Creates jobs. `JobClientFilter` beans change the options of the jobs it creates; see [tracing](#tracing). |
 | `RecurringJobClient` | Creates, triggers and deletes recurring jobs, when the storage is a `RecurringJobStorage` (all of Milau's are). |
 | `JobActivator` | A `SpringJobActivator`: lambda jobs are called on the bean of the type they name; see [lambda jobs](lambda-jobs.md#jobactivator). |
 | `JobHandlerRegistry` | Every `JobHandler` bean, under the job type of its request class. A handler declared as a lambda needs its request type in its declaration: `@Bean JobHandler<SendWelcomeEmail> welcome()`. |
 | `BackgroundJobServer` | Unless `milau.background-job-server.enabled=false`; see [the server](#the-background-job-server). |
 | health indicator `milau` | When actuator's health support is there; see [health](#health). |
-| `MilauMetrics` | When Micrometer is there; see [metrics](#metrics). |
+| `MilauMetrics` | From `milau-micrometer`, when Micrometer is there; see [metrics](#metrics). |
 
 ## Storage
 
@@ -129,14 +129,14 @@ With Spring Boot's actuator, the health endpoint has a `milau` component. It is 
 
 ## Metrics
 
-With Micrometer, Spring Boot binds `MilauMetrics` to its meter registries:
+With Micrometer on the classpath, the starter sets up every meter of [`milau-micrometer`](metrics.md#meters), and Spring Boot binds them to its meter registries: job counts by state, enqueue, success, retry and failure counters, processing time, queue latency, worker utilization and storage call times. The `milau.server.*` gauges exist only when the application runs a server. `milau.metrics.refresh-interval` is how old the counts read from storage may get.
 
-| Meter | Type | Tags | What |
-|---|---|---|---|
-| `milau.jobs` | gauge | `state` | Jobs in storage in each state (`scheduled`, `enqueued`, `processing`, `succeeded`, `failed`, `deleted`), from every server. |
-| `milau.servers` | gauge | | Background job servers registered in storage. |
-| `milau.jobs.processing` | timer | `queue`, `type`, `outcome` | How long this application's server took to run each job, filters included; `outcome` is `success` or `failure`. |
-| `milau.server.jobs.running` | gauge | | Jobs this application's server is running now. |
-| `milau.server.master` | gauge | | 1 while this application's server is the master, else 0. |
+The counters and storage timers cover the starter's `JobClient`, `RecurringJobClient` and `BackgroundJobServer`. The `JobStorage` bean itself is not wrapped, so you can still inject it as a `PostgresJobStorage`, and calls you make on it are not measured. To measure a client, server or dashboard of your own, give it `milauMetrics.instrument(storage)`.
 
-The last two exist only when the application runs a server. The storage gauges never make a scrape wait for storage. A scrape that finds the counts older than `milau.metrics.refresh-interval` starts a refresh on a virtual thread, which counts each state on a virtual thread of its own, and reports the previous counts meanwhile. Before the first count it reports NaN. A refresh costs one count per state and one read of the servers.
+## Tracing
+
+Add `milau-opentelemetry` and define a `MilauTracing` bean. It is both a `JobClientFilter` and a `JobFilter`, so the starter adds it to the client and the server; see [tracing](tracing.md).
+
+## JMX
+
+Define a `MilauJmx` bean; see [JMX](jmx.md).

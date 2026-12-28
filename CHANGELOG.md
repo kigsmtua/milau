@@ -15,7 +15,11 @@ Milau 1.0 is a complete rewrite. It shares no code, API or stored data with 0.1.
 - **Storage.** PostgreSQL 16 or later, including job creation inside your own transaction; Redis 7 or later; and an in-memory provider for tests and development.
 - **Dashboard.** An embeddable web UI with a REST API and live updates. It shows jobs, recurring jobs and servers, and can requeue or delete jobs.
 - **Job logs and progress**, written by a running job and shown live on the dashboard.
-- **Spring Boot starter** for Spring Boot 4 and 3.5, with a health indicator and Micrometer metrics.
+- **Pausing a server.** `BackgroundJobServer.pause()` stops a server from claiming jobs until `resume()`, while its running jobs go on.
+- **Metrics.** `milau-micrometer` publishes job, server and storage metrics to any Micrometer registry, with or without Spring.
+- **Tracing.** `milau-opentelemetry` carries the OpenTelemetry trace that creates a job to the server that runs it, and records a span for each attempt.
+- **JMX.** `MilauJmx` shows servers and storage as MBeans, with operations to pause and resume a server.
+- **Spring Boot starter** for Spring Boot 4 and 3.5, with a health indicator and, through `milau-micrometer`, Micrometer metrics.
 - **Storage SPI** with a conformance suite in `milau-test-fixtures`, for writing your own storage provider.
 - **Job descriptor**, a documented, language-neutral JSON form of a job.
 

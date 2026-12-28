@@ -4,10 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.kigsmtua.milau.core.client.JobClient;
 import io.github.kigsmtua.milau.core.client.JobHandler;
+import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
 import io.github.kigsmtua.milau.core.client.JobRequest;
 import io.github.kigsmtua.milau.core.client.JobType;
+import io.github.kigsmtua.milau.core.client.RecurringJobClient;
+import io.github.kigsmtua.milau.core.schedule.Schedule;
 import io.github.kigsmtua.milau.core.server.BackgroundJobServer;
+import io.github.kigsmtua.milau.core.server.JobFilter;
+import io.github.kigsmtua.milau.core.storage.JobStorage;
+import io.github.kigsmtua.milau.core.storage.memory.InMemoryJobStorage;
+import io.github.kigsmtua.milau.micrometer.MilauMetrics;
 import io.github.kigsmtua.milau.spring.boot.MilauAutoConfiguration;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -15,6 +23,7 @@ import java.time.Duration;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -58,8 +67,49 @@ class MilauMetricsTest {
 
     @Test
     void runFirstAmongTheJobFilters() {
-        runner.run(context -> assertThat(context.getBean(MilauMetrics.class).getOrder())
-                .isEqualTo(org.springframework.core.Ordered.HIGHEST_PRECEDENCE));
+        runner.withUserConfiguration(OtherFilterConfig.class)
+                .run(context -> assertThat(context.getBeanProvider(JobFilter.class).orderedStream().toList())
+                        .hasSize(2)
+                        .first().isInstanceOf(MilauMetrics.class));
+    }
+
+    @Test
+    void measuresTheClientsAndTheServersStorageButLeavesTheStorageBeanAlone() {
+        runner.run(context -> {
+            var registry = new SimpleMeterRegistry();
+            context.getBean(MilauMetrics.class).bindTo(registry);
+            assertThat(context).hasSingleBean(InMemoryJobStorage.class);
+
+            context.getBean(JobClient.class).enqueue(new Work(false));
+            context.getBean(RecurringJobClient.class)
+                    .createOrUpdate("later", Schedule.cron("0 0 1 1 *"), new Work(false));
+
+            await(() -> counterCount(registry, "milau.jobs.succeeded") == 1);
+            assertThat(counterCount(registry, "milau.jobs.enqueued")).isEqualTo(1);
+            assertThat(registry.get("milau.storage.operations").tag("operation", "saveRecurringJob").timer().count())
+                    .isEqualTo(1);
+            assertThat(registry.get("milau.server.workers").gauge().value()).isPositive();
+        });
+    }
+
+    @Test
+    void monitorsEveryServerOfTheApplication() {
+        runner.withUserConfiguration(TwoServersConfig.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            var registry = new SimpleMeterRegistry();
+            context.getBean(MilauMetrics.class).bindTo(registry);
+
+            assertThat(registry.get("milau.server.workers").gauge().value()).isEqualTo(5);
+        });
+    }
+
+    @Test
+    void backsOffWithoutMicrometer() {
+        runner.withClassLoader(new FilteredClassLoader("io.micrometer")).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).doesNotHaveBean("milauMetrics");
+            assertThat(context).hasSingleBean(JobClient.class);
+        });
     }
 
     @Test
@@ -79,6 +129,11 @@ class MilauMetricsTest {
     void canBeTurnedOff() {
         runner.withPropertyValues("milau.metrics.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(MilauMetrics.class));
+    }
+
+    private static double counterCount(SimpleMeterRegistry registry, String name) {
+        Counter counter = registry.find(name).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     private static double timerCount(SimpleMeterRegistry registry, String outcome) {
@@ -103,6 +158,27 @@ class MilauMetricsTest {
                 Thread.currentThread().interrupt();
                 throw new AssertionError(e);
             }
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class OtherFilterConfig {
+        @Bean
+        JobFilter otherFilter() {
+            return new JobFilter() {};
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoServersConfig {
+        @Bean
+        BackgroundJobServer mailServer(JobStorage storage, JobHandlerRegistry handlers) {
+            return BackgroundJobServer.builder(storage, handlers).queues("mail").workerCount(2).build();
+        }
+
+        @Bean
+        BackgroundJobServer reportServer(JobStorage storage, JobHandlerRegistry handlers) {
+            return BackgroundJobServer.builder(storage, handlers).queues("reports").workerCount(3).build();
         }
     }
 

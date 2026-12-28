@@ -15,6 +15,7 @@ import io.github.kigsmtua.milau.testing.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,39 @@ class JobClientTest {
         assertThat(job.labels()).containsExactly("onboarding", "tenant:acme");
         assertThat(job.metadata()).containsExactly(Map.entry("traceparent", "00-abc-def-01"));
         assertThat(job.maxRetries()).isEqualTo(3);
+    }
+
+    @Test
+    void filtersChangeTheOptionsOfEveryJobInTheOrderTheyWereAdded() {
+        JobClient filtered = client
+                .withFilter((type, options) -> options.withMetadata("type", type).withMetadata("last", "first filter"))
+                .withFilter((type, options) -> options.withMetadata("last", "second filter"));
+
+        List<JobId> ids = new ArrayList<>(filtered.enqueueAll(
+                List.of(new SendWelcomeEmail(1, "en"), new SendWelcomeEmail(2, "en"))));
+        ids.add(filtered.schedule(NOW.plusSeconds(60), new SendWelcomeEmail(3, "en")));
+
+        assertThat(ids).hasSize(3).allSatisfy(id -> assertThat(storage.find(id).orElseThrow().metadata())
+                .containsExactlyInAnyOrderEntriesOf(Map.of("type", "email.send-welcome", "last", "second filter")));
+        JobId lambda = filtered.enqueue(() -> work());
+        assertThat(storage.find(lambda).orElseThrow().metadata()).containsEntry("type", "jvm:method");
+        assertThat(storage.find(lambda).orElseThrow().name()).isEqualTo("JobClientTest.work");
+
+        JobId unfiltered = client.enqueue(new SendWelcomeEmail(4, "en"));
+        assertThat(storage.find(unfiltered).orElseThrow().metadata()).isEmpty();
+    }
+
+    public static void work() {
+    }
+
+    @Test
+    void aFilterThatThrowsStopsTheJobFromBeingCreated() {
+        JobClient filtered = client.withFilter((type, options) -> {
+            throw new IllegalStateException("no");
+        });
+
+        assertThatThrownBy(() -> filtered.enqueue(new SendWelcomeEmail(1, "en"))).hasMessage("no");
+        assertThat(storage.findByState(JobState.ENQUEUED, PageRequest.first(1)).total()).isZero();
     }
 
     @Test

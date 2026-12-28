@@ -105,6 +105,16 @@ The master then runs maintenance:
 - **Recurring jobs:** every `pollInterval`, make the runs of due [recurring jobs](scheduling.md), exactly once per slot.
 - **Retention:** delete SUCCEEDED jobs older than `succeededRetention` and DELETED jobs older than `deletedRetention` for good (`JobStorage.purge`). FAILED jobs are kept.
 
+## Pausing
+
+`server.pause()` stops a server from claiming jobs until `server.resume()`: to drain a node before maintenance, or to take load off a struggling database. Running jobs go on, and a claim already under way may still start a few. The server keeps its heartbeat and, if it is the master, its maintenance and scheduling, so recurring jobs still get their runs and other servers run them. `isPaused()` tells whether it is paused.
+
+A pause belongs to one server object and is not stored: other servers go on claiming, and a restarted application starts unpaused. A server paused before `start()` starts paused.
+
+## Watching a server
+
+`state()`, `isMaster()`, `runningJobCount()` and `statistics()` (jobs succeeded, retried and failed since the server was created) describe a server in code. To see them from outside, use [metrics](metrics.md), [JMX](jmx.md) or the [dashboard](dashboard.md); [tracing](tracing.md) follows single jobs.
+
 ## Graceful shutdown
 
 `close()`:
