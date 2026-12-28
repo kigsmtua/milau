@@ -18,6 +18,7 @@ Milau 1.0 is a complete rewrite. It shares no code, API or stored data with 0.1.
 - **Spring Boot starter** for Spring Boot 4 and 3.5, with a health indicator and Micrometer metrics.
 - **Storage SPI** with a conformance suite in `milau-test-fixtures`, for writing your own storage provider.
 - **Job descriptor**, a documented, language-neutral JSON form of a job.
+- **Benchmarks** of enqueue throughput, processing throughput and latency on each storage, with the load harness that measures them.
 
 ### Changed
 

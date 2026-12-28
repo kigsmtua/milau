@@ -1,6 +1,6 @@
 # Benchmarks
 
-How fast Milau creates and runs jobs on each storage, measured by the load harness in [`milau-benchmarks`](../milau-benchmarks). The numbers describe one laptop. Use them to see how the storages and settings behave, and run the harness on your own hardware before you plan capacity.
+How fast Milau creates and runs jobs on each storage, measured by the load harness in [`milau-benchmarks`](https://github.com/kigsmtua/milau/tree/master/milau-benchmarks). The numbers describe one laptop. Use them to see how the storages and settings behave, and run the harness on your own hardware before you plan capacity.
 
 ## Running them
 
