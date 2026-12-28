@@ -1,7 +1,7 @@
 import com.github.gradle.node.npm.task.NpmTask
 
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
     alias(libs.plugins.node.gradle)
 }
 
@@ -52,6 +52,17 @@ val buildFrontend = tasks.register<NpmTask>("buildFrontend") {
 tasks.processResources {
     from(buildFrontend) {
         into("io/github/kigsmtua/milau/dashboard/ui")
+    }
+}
+
+// The SPA bundles React, whose MIT license asks for its text to come along. react-dom and scheduler,
+// also in the bundle, have the same one.
+tasks.jar {
+    dependsOn(tasks.named("npmInstall"))
+    metaInf {
+        from(frontendDir.file("node_modules/react/LICENSE")) {
+            into("licenses/react")
+        }
     }
 }
 

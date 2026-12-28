@@ -1,0 +1,70 @@
+name: Docs
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the docs site
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+
+      # Fails on a broken link or anchor.
+      - name: Build
+        run: |
+          pip install --requirement requirements-docs.txt
+          zensical build --clean --strict
+
+      # Until somebody turns GitHub Pages on, there is nowhere to deploy to, which is not a failure.
+      - name: Check whether GitHub Pages is on
+        id: pages
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type) == workflow ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Not deployed: set Settings > Pages > Source to GitHub Actions, see RELEASING.md"
+          fi
+
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.deploy == 'true'
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

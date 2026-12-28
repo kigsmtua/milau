@@ -59,3 +59,34 @@ jobs:
         with:
           name: test-reports-jdk${{ matrix.java }}
           path: '**/build/reports/tests/'
+
+  release-dry-run:
+    name: Dry-run the Maven Central bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Signs with a key that is thrown away, so that signing is checked too. Nothing is uploaded.
+      - name: Build, sign and check the bundle
+        run: |
+          gpg --batch --passphrase dry-run --pinentry-mode loopback \
+            --quick-generate-key 'Milau dry run <dry-run@example.invalid>' rsa3072 sign 1d
+          ORG_GRADLE_PROJECT_signingKey=$(gpg --batch --passphrase dry-run --pinentry-mode loopback \
+            --armor --export-secret-keys)
+          export ORG_GRADLE_PROJECT_signingKey ORG_GRADLE_PROJECT_signingPassword=dry-run
+
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          version=${version%-SNAPSHOT}
+          ./gradlew --no-configuration-cache centralBundle "-Pversion=$version"
+
+          unzip -q "build/central/milau-$version-bundle.zip" -d "$RUNNER_TEMP/bundle"
+          find "$RUNNER_TEMP/bundle" -name '*.asc' -print0 | while IFS= read -r -d '' signature; do
+            gpg --batch --quiet --verify "$signature" "${signature%.asc}"
+          done

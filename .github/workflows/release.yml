@@ -1,0 +1,70 @@
+name: Release
+
+# Builds, signs and uploads a release when its tag is pushed. The upload stops in the Maven Central
+# Portal, where somebody has to press Publish. RELEASING.md has the whole procedure.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  maven-central:
+    name: Upload to the Maven Central Portal
+    runs-on: ubuntu-latest
+    # Holds the secrets.
+    environment: maven-central
+    steps:
+      - name: Check that the secrets are there
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          missing=0
+          for secret in CENTRAL_USERNAME CENTRAL_PASSWORD SIGNING_KEY SIGNING_PASSWORD; do
+            if [[ -z ${!secret} ]]; then
+              echo "::error::The secret $secret is not set, see RELEASING.md"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+
+      # A release is built from scratch, not from what an earlier workflow left in a cache.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: Check the version against the tag and the changelog
+        run: ./gradlew checkReleaseVersion "-Pmilau.releaseTag=$GITHUB_REF_NAME"
+
+      - name: Build and test
+        run: ./gradlew build chaosTest
+
+      # Without the configuration cache, which would write the signing key to disk.
+      - name: Build and sign the bundle
+        env:
+          ORG_GRADLE_PROJECT_signingKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingPassword: ${{ secrets.SIGNING_PASSWORD }}
+        run: ./gradlew --no-configuration-cache centralBundle "-Pmilau.releaseTag=$GITHUB_REF_NAME"
+
+      - name: Upload the bundle and wait for its validation
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: .github/scripts/central-upload.sh "build/central/milau-${GITHUB_REF_NAME#v}-bundle.zip" "milau-${GITHUB_REF_NAME#v}"

@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/kigsmtua/milau/actions/workflows/ci.yml/badge.svg)](https://github.com/kigsmtua/milau/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+<!-- The docs site (docs/index.md) includes the parts between these markers. -->
+<!-- --8<-- [start:intro] -->
 Milau is a distributed background job library for the JVM. Your application creates jobs, Milau keeps them in PostgreSQL, Redis or memory, and background job servers inside your own processes run them on virtual threads. It is named after the Millau viaduct in France, because architecture fascinates me.
 
 - **Run work now, later or on a schedule**, with cron expressions or fixed intervals in any time zone.
@@ -9,17 +11,21 @@ Milau is a distributed background job library for the JVM. Your application crea
 - **Survive failures.** Failed jobs are retried with exponential back-off, and jobs of a crashed server are picked up by another.
 - **See what is happening** in a web dashboard with live counts, job logs and progress.
 - **Drop it into Spring Boot** with a starter for Spring Boot 4 and 3.5.
+<!-- --8<-- [end:intro] -->
 
 ![The dashboard overview: live counts per state, a chart of enqueued and processing jobs, servers and the next recurring runs](docs/images/dashboard-overview.webp)
 
 ## Requirements
 
+<!-- --8<-- [start:requirements] -->
 - Java 25 or later
 - For durable storage, PostgreSQL 16 or later, or Redis 7 or later
+<!-- --8<-- [end:requirements] -->
 
 ## Installation
 
-> **Not yet published.** Milau 1.0 is not on Maven Central, and the groupId `io.github.kigsmtua` is a placeholder that may change before the release.
+<!-- --8<-- [start:installation] -->
+> **Not yet published.** Milau 1.0 is not on Maven Central yet.
 
 Until then, clone this repository next to your project and include its build in your `settings.gradle.kts`. Gradle then builds Milau from source wherever you use the coordinates below.
 
@@ -45,11 +51,13 @@ dependencies {
 | `milau-dashboard` | The web dashboard and its REST API |
 | `milau-spring-boot-starter` | Auto-configuration for Spring Boot 4 and 3.5 |
 | `milau-test-fixtures` | The conformance suite for writing your own storage provider |
+<!-- --8<-- [end:installation] -->
 
 [`milau-spring-boot-sample`](milau-spring-boot-sample) is a sample application, not a library.
 
 ## Quickstart
 
+<!-- --8<-- [start:quickstart] -->
 This program needs `milau-core` and `milau-dashboard`. It keeps jobs in memory, so there is nothing else to set up.
 
 ```java
@@ -98,6 +106,7 @@ public class Quickstart {
 ```
 
 Jobs are delivered **at least once**: one that is interrupted by a crash or a shutdown runs again, so write jobs that can safely run twice.
+<!-- --8<-- [end:quickstart] -->
 
 ### Lambda jobs
 
@@ -228,7 +237,7 @@ Contributions are very welcome, the more the merrier. Report bugs and suggest fe
 
 ## Versioning
 
-Milau follows [Semantic Versioning](https://semver.org/). Development happens on `master`, currently `1.0.0-SNAPSHOT`, and releases are tagged.
+Milau follows [Semantic Versioning](https://semver.org/). Development happens on `master`, currently `1.0.0-SNAPSHOT`, and releases are tagged. The [changelog](CHANGELOG.md) lists what each release brings, and [RELEASING.md](RELEASING.md) explains how one is made.
 
 ## License
 

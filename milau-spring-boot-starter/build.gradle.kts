@@ -1,5 +1,5 @@
 plugins {
-    id("milau.java-library")
+    id("milau.published-library")
 }
 
 description = "Spring Boot 3 and 4 auto-configuration for Milau: the clients, the background job server, " +
