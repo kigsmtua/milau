@@ -43,11 +43,23 @@ Lengths count Unicode code points.
 | `name` | no | string | Text for people, shown by dashboards: 1–256 characters, not blank, no control characters. | the `type` |
 | `args` | yes | object | The handler's arguments as named members. Any JSON values. Numbers must keep their exact value: readers must not round `0.15` or a 20-digit integer. | – |
 | `labels` | no | array of strings | At most 16 labels, each 1–64 characters, not blank, no control characters. Writers emit no duplicates; readers drop any. Order is kept. | `[]` |
-| `metadata` | no | object of strings | At most 64 entries. Keys are 1–128 characters, not blank, no control characters; values are strings of at most 4096 characters. For integrations such as [W3C trace context](https://www.w3.org/TR/trace-context/). Writers emit keys sorted. | `{}` |
+| `metadata` | no | object of strings | At most 64 entries. Keys are 1–128 characters, not blank, no control characters; values are strings of at most 4096 characters. For integrations such as [trace context](#trace-context). Writers emit keys sorted. | `{}` |
 | `maxRetries` | no | integer | How many times a failed attempt may be retried: 0–100. | `10` |
 | `createdAt` | yes | string | When the job was created, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp. Writers emit UTC with a `Z` suffix, to the microsecond at most; readers accept any offset. | – |
 
 Writers emit every field, in the order above.
+
+## Trace context
+
+These metadata keys are reserved for the trace that created the job. All are optional.
+
+| Key | Value |
+|---|---|
+| `traceparent` | The creating span, as in the [W3C `traceparent` header](https://www.w3.org/TR/trace-context/#traceparent-header) |
+| `tracestate` | Vendor data for that trace, as in the W3C `tracestate` header |
+| `baggage` | The creator's baggage, as in the [W3C `baggage` header](https://www.w3.org/TR/baggage/) |
+
+A client in any language writes them from its current trace context. A server that runs the job makes the span in `traceparent` the parent of the attempt's span. A missing or malformed `traceparent` starts a new trace and is never an error. In Java, [`milau-opentelemetry`](tracing.md) does both.
 
 ## Compatibility rules
 

@@ -51,7 +51,7 @@
       "default": []
     },
     "metadata": {
-      "description": "String keys and values for integrations, such as W3C trace context.",
+      "description": "String keys and values for integrations. traceparent, tracestate and baggage are reserved for the W3C trace context and baggage of the job's creator.",
       "type": "object",
       "maxProperties": 64,
       "propertyNames": {

@@ -42,6 +42,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -132,8 +133,6 @@ public final class BackgroundJobServer implements AutoCloseable {
 
     private static final Duration DEFAULT_MISSED_RUN_THRESHOLD = Duration.ofMinutes(1);
 
-    private enum Lifecycle { NEW, RUNNING, STOPPING, STOPPED }
-
     private final JobStorage storage;
     private final JobHandlerRegistry handlers;
     private final JsonMapper jsonMapper;
@@ -166,7 +165,12 @@ public final class BackgroundJobServer implements AutoCloseable {
     private final ExecutorService workers;
     private final ExecutorService services;
     private final List<Future<?>> pollers = new ArrayList<>();
-    private Lifecycle lifecycle = Lifecycle.NEW;
+    private final LongAdder succeeded = new LongAdder();
+    private final LongAdder retried = new LongAdder();
+    private final LongAdder failed = new LongAdder();
+    /** Written under {@link #lifecycleLock}. */
+    private volatile ServerState lifecycle = ServerState.NEW;
+    private volatile boolean paused;
     private volatile boolean master;
 
     private BackgroundJobServer(Builder builder) {
@@ -282,6 +286,51 @@ public final class BackgroundJobServer implements AutoCloseable {
     }
 
     /**
+     * Returns where this server is in its life. A paused server is {@link ServerState#RUNNING}; see
+     * {@link #isPaused()}.
+     *
+     * @return the state
+     */
+    public ServerState state() {
+        return lifecycle;
+    }
+
+    /**
+     * Returns how many attempts this server has finished since it was created, by outcome.
+     *
+     * @return the counts so far
+     */
+    public ServerStatistics statistics() {
+        return new ServerStatistics(succeeded.sum(), retried.sum(), failed.sum());
+    }
+
+    /**
+     * Stops claiming jobs until {@link #resume()}. Running jobs go on, and so does a claim already
+     * under way. The server keeps its heartbeat, and its work as the master if it is the master, so
+     * recurring jobs are still scheduled and other servers run them. Pausing a server before it starts
+     * makes it start paused. A pause is not stored: it ends with this server.
+     */
+    public void pause() {
+        paused = true;
+        LOG.info("Paused Milau server {}: it claims no more jobs until it is resumed", info.id());
+    }
+
+    /** Claims jobs again after {@link #pause()}, within one {@code pollInterval}. */
+    public void resume() {
+        paused = false;
+        LOG.info("Resumed Milau server {}", info.id());
+    }
+
+    /**
+     * Tells whether the server is paused.
+     *
+     * @return {@code true} between {@link #pause()} and {@link #resume()}
+     */
+    public boolean isPaused() {
+        return paused;
+    }
+
+    /**
      * Adds recurring jobs for the server to register when it starts, as
      * {@link Builder#recurringJobs} does, for an IoC integration that finds them only once the server
      * is built: after every bean exists, for example.
@@ -295,7 +344,7 @@ public final class BackgroundJobServer implements AutoCloseable {
     public void addRecurringJobs(Collection<RecurringJobDefinition> definitions) {
         lifecycleLock.lock();
         try {
-            if (lifecycle != Lifecycle.NEW) {
+            if (lifecycle != ServerState.NEW) {
                 throw new IllegalStateException("server " + info.id() + " was already started");
             }
             var all = new ArrayList<>(unregistered);
@@ -318,10 +367,10 @@ public final class BackgroundJobServer implements AutoCloseable {
     public BackgroundJobServer start() {
         lifecycleLock.lock();
         try {
-            if (lifecycle != Lifecycle.NEW) {
+            if (lifecycle != ServerState.NEW) {
                 throw new IllegalStateException("server " + info.id() + " was already started");
             }
-            lifecycle = Lifecycle.RUNNING;
+            lifecycle = ServerState.RUNNING;
             LOG.info("Starting Milau server {} on queues {} with {} workers",
                     info.id(), info.queues(), info.workerCount());
             heartbeat();
@@ -355,15 +404,15 @@ public final class BackgroundJobServer implements AutoCloseable {
         boolean owner;
         lifecycleLock.lock();
         try {
-            if (lifecycle == Lifecycle.NEW) {
-                lifecycle = Lifecycle.STOPPED;
+            if (lifecycle == ServerState.NEW) {
+                lifecycle = ServerState.STOPPED;
                 workers.shutdownNow();
                 services.shutdownNow();
                 stopped.countDown();
             }
-            owner = lifecycle == Lifecycle.RUNNING;
+            owner = lifecycle == ServerState.RUNNING;
             if (owner) {
-                lifecycle = Lifecycle.STOPPING;
+                lifecycle = ServerState.STOPPING;
             }
         } finally {
             lifecycleLock.unlock();
@@ -387,7 +436,7 @@ public final class BackgroundJobServer implements AutoCloseable {
             services.shutdownNow();
             lifecycleLock.lock();
             try {
-                lifecycle = Lifecycle.STOPPED;
+                lifecycle = ServerState.STOPPED;
             } finally {
                 lifecycleLock.unlock();
             }
@@ -451,7 +500,7 @@ public final class BackgroundJobServer implements AutoCloseable {
             List<Job> claimed = List.of();
             long sentAt = System.nanoTime();
             try {
-                if (stopClaiming.getCount() > 0) {
+                if (!paused && stopClaiming.getCount() > 0) {
                     claimed = storage.claim(new ClaimRequest(queue, info.id(), acquired, leaseDuration));
                 }
             } catch (RuntimeException e) {
@@ -494,7 +543,7 @@ public final class BackgroundJobServer implements AutoCloseable {
             if (previousAttemptLostItsLease(job) && job.attempt() - 1 > job.maxRetries()) {
                 // The job's last allowed attempt ended with its server; do not start another.
                 JobFailure failure = leaseExpired(job.attempt() - 1, "it was the job's last attempt");
-                settle(running, stored -> storage.fail(stored, failure), "fail");
+                settle(running, stored -> storage.fail(stored, failure), "fail", failed);
                 return;
             }
             var output = new JobOutputBuffer(storage, job, clock, services);
@@ -559,13 +608,13 @@ public final class BackgroundJobServer implements AutoCloseable {
     private void settle(RunningJob running, Throwable failure) {
         Job job = running.job();
         if (failure == null) {
-            settle(running, storage::complete, "complete");
+            settle(running, storage::complete, "complete", succeeded);
         } else if (running.isLost()) {
             LOG.info("Job {} attempt {} stopped after this server lost its lease; it runs again elsewhere",
                     job.id(), job.attempt());
         } else if (running.isStopped()) {
             settle(running, stored -> storage.release(stored, "server " + info.id() + " shut down"),
-                    "release");
+                    "release", null);
         } else {
             switch (decide(job, failure)) {
                 case FailureDecision.Retry retry -> {
@@ -573,18 +622,19 @@ public final class BackgroundJobServer implements AutoCloseable {
                             retry.delay(), failure);
                     String reason = "retry after attempt " + job.attempt() + " failed: " + describe(failure);
                     settle(running, stored -> storage.reschedule(
-                            stored, clock.instant().plus(retry.delay()), reason), "retry");
+                            stored, clock.instant().plus(retry.delay()), reason), "retry", retried);
                 }
                 case FailureDecision.Fail _ -> {
                     LOG.warn("Job {} failed on attempt {}; no retries left", job.id(), job.attempt(), failure);
                     JobFailure recorded = JobFailure.of(failure);
-                    settle(running, stored -> storage.fail(stored, recorded), "fail");
+                    settle(running, stored -> storage.fail(stored, recorded), "fail", failed);
                 }
             }
         }
     }
 
-    private void settle(RunningJob running, UnaryOperator<Job> write, String what) {
+    /** Stores the outcome with {@code write}, and counts it with {@code counter}, if any, once stored. */
+    private void settle(RunningJob running, UnaryOperator<Job> write, String what, LongAdder counter) {
         RunningJob.Settlement settlement = running.settle(write, renewRetryInterval, new RunningJob.OutcomeLog() {
             @Override
             public void refused(Job job, RuntimeException cause) {
@@ -597,6 +647,9 @@ public final class BackgroundJobServer implements AutoCloseable {
                 LOG.warn("Could not {} job {}: storage unreachable; trying again", what, job.id(), cause);
             }
         });
+        if (settlement == RunningJob.Settlement.STORED && counter != null) {
+            counter.increment();
+        }
         if (settlement == RunningJob.Settlement.ABANDONED) {
             LOG.warn("Gave up trying to {} job {}: its lease ran out; it runs again after the lease expires",
                     what, running.job().id());

@@ -28,9 +28,9 @@ class MilauServerConfiguration {
     @Bean(destroyMethod = "close")
     BackgroundJobServer milauBackgroundJobServer(JobStorage storage, JobHandlerRegistry handlers,
             JobActivator jobActivator, JsonMapper jsonMapper, ObjectProvider<JobFilter> filters,
-            MilauProperties properties) {
+            ObjectProvider<JobStorageDecorator> decorators, MilauProperties properties) {
         MilauProperties.Server settings = properties.getBackgroundJobServer();
-        BackgroundJobServer.Builder builder = BackgroundJobServer.builder(storage, handlers)
+        BackgroundJobServer.Builder builder = BackgroundJobServer.builder(DecoratedStorage.of(storage, decorators), handlers)
                 .queues(settings.getQueues())
                 .jobActivator(jobActivator)
                 .jsonMapper(jsonMapper);

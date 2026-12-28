@@ -43,6 +43,8 @@ dependencies {
 | `milau-storage-postgres` | Storage in PostgreSQL |
 | `milau-storage-redis` | Storage in Redis |
 | `milau-dashboard` | The web dashboard and its REST API |
+| `milau-micrometer` | Micrometer metrics for jobs, servers and storage |
+| `milau-opentelemetry` | OpenTelemetry tracing: a span per job run, in the trace that created the job |
 | `milau-spring-boot-starter` | Auto-configuration for Spring Boot 4 and 3.5 |
 | `milau-test-fixtures` | The conformance suite for writing your own storage provider |
 
@@ -188,6 +190,9 @@ It also adds a health indicator, Micrometer metrics and `milau.*` properties. It
 - [Lambda jobs](docs/lambda-jobs.md): what a lambda may contain, arguments and `JobActivator`
 - [Job logs and progress](docs/job-logs.md)
 - [Dashboard](docs/dashboard.md): options, security and the REST API
+- [Metrics](docs/metrics.md): job rates, processing time, queue latency and storage calls, with Micrometer
+- [Tracing](docs/tracing.md): follow a request into the jobs it creates, with OpenTelemetry
+- [JMX](docs/jmx.md): watch and pause servers from JConsole and other JMX clients
 - [Spring Boot](docs/spring-boot.md): beans, properties, health and metrics
 
 **Storage**

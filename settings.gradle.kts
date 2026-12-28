@@ -36,6 +36,8 @@ include(
     "milau-storage-postgres",
     "milau-storage-redis",
     "milau-dashboard",
+    "milau-micrometer",
+    "milau-opentelemetry",
     "milau-spring-boot-starter",
     "milau-test-fixtures",
     // Not published: a sample application of the Spring Boot starter.

@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * Creates jobs: the entry point applications use.
@@ -52,6 +53,7 @@ public final class JobClient {
     private final JobStorage storage;
     private final JsonMapper jsonMapper;
     private final Clock clock;
+    private final List<JobClientFilter> filters;
 
     /**
      * Creates a client that writes args with {@link JacksonJsonMapper} and stamps jobs with the
@@ -71,9 +73,26 @@ public final class JobClient {
      * @param clock stamps job ids and creation times
      */
     public JobClient(JobStorage storage, JsonMapper jsonMapper, Clock clock) {
+        this(storage, jsonMapper, clock, List.of());
+    }
+
+    private JobClient(JobStorage storage, JsonMapper jsonMapper, Clock clock, List<JobClientFilter> filters) {
         this.storage = Objects.requireNonNull(storage, "storage");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.filters = filters;
+    }
+
+    /**
+     * Returns a client like this one that also passes the options of every job it creates through
+     * {@code filter}, after the filters this client already has.
+     *
+     * @param filter the filter
+     * @return a new client; this one is unchanged
+     */
+    public JobClient withFilter(JobClientFilter filter) {
+        Objects.requireNonNull(filter, "filter");
+        return new JobClient(storage, jsonMapper, clock, Stream.concat(filters.stream(), Stream.of(filter)).toList());
     }
 
     /**
@@ -153,16 +172,7 @@ public final class JobClient {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(options, "options");
         String type = JobRequest.typeOf(request.getClass());
-        return new JobDescriptor(
-                JobId.newId(clock),
-                type,
-                options.queue(),
-                Objects.requireNonNullElse(options.name(), type),
-                jsonMapper.toJson(request),
-                options.labels(),
-                options.metadata(),
-                options.maxRetries(),
-                clock.instant());
+        return describe(type, type, jsonMapper.toJson(request), options);
     }
 
     // ------------------------------------------------------------------ lambda jobs
@@ -280,12 +290,20 @@ public final class JobClient {
         Objects.requireNonNull(job, "job");
         Objects.requireNonNull(options, "options");
         MethodCall call = JobLambdas.toMethodCall(job, jsonMapper);
+        return describe(MethodCall.JOB_TYPE, call.displayName(), call.toArgs(jsonMapper), options);
+    }
+
+    private JobDescriptor describe(String type, String defaultName, String args, JobOptions requested) {
+        JobOptions options = requested;
+        for (JobClientFilter filter : filters) {
+            options = Objects.requireNonNull(filter.beforeCreate(type, options), () -> "options from " + filter);
+        }
         return new JobDescriptor(
                 JobId.newId(clock),
-                MethodCall.JOB_TYPE,
+                type,
                 options.queue(),
-                Objects.requireNonNullElse(options.name(), call.displayName()),
-                call.toArgs(jsonMapper),
+                Objects.requireNonNullElse(options.name(), defaultName),
+                args,
                 options.labels(),
                 options.metadata(),
                 options.maxRetries(),

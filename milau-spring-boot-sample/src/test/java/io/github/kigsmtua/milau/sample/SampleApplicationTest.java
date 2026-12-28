@@ -108,6 +108,9 @@ class SampleApplicationTest {
         assertThat(jobs).containsEntry("name", "milau.jobs");
         Map<String, Object> servers = http().get().uri("/actuator/metrics/milau.servers").retrieve().body(JSON);
         assertThat(servers).containsEntry("name", "milau.servers");
+        Map<String, Object> claims = http().get().uri("/actuator/metrics/milau.storage.operations?tag=operation:claim")
+                .retrieve().body(JSON);
+        assertThat(claims).containsEntry("name", "milau.storage.operations");
     }
 
     private static <T> T await(Supplier<Optional<T>> probe) {

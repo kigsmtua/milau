@@ -7,6 +7,10 @@ description = "Spring Boot 3 and 4 auto-configuration for Milau: the clients, th
 
 dependencies {
     api(project(":milau-core"))
+    // Metrics turn on when the application has Micrometer; the starter does not bring it.
+    api(project(":milau-micrometer")) {
+        exclude(group = "io.micrometer")
+    }
 
     // The application brings Spring Boot, at its own version (3.5 or 4.x), and whichever storage
     // module, actuator and Micrometer it uses: the auto-configuration adapts to what is there.
@@ -31,6 +35,8 @@ dependencies {
     testImplementation(libs.spring.boot.health)
     testImplementation(libs.spring.boot.data.redis)
     testImplementation(project(":milau-test-fixtures"))
+    testImplementation(project(":milau-opentelemetry"))
+    testImplementation(libs.opentelemetry.sdk.testing)
     testImplementation(project(":milau-storage-postgres"))
     testImplementation(project(":milau-storage-redis"))
     testImplementation(libs.spring.data.redis)

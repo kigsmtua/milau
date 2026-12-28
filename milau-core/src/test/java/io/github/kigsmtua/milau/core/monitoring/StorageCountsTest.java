@@ -1,4 +1,4 @@
-package io.github.kigsmtua.milau.spring.boot.actuate;
+package io.github.kigsmtua.milau.core.monitoring;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,36 +25,41 @@ class StorageCountsTest {
 
     @Test
     void readsStorageInTheBackgroundAtMostOncePerInterval() {
-        assertThat(counts.jobs(JobState.ENQUEUED)).isNaN();
-        await(() -> counts.jobs(JobState.ENQUEUED) == 0);
-        assertThat(counts.servers()).isZero();
+        assertThat(counts.latest()).isEmpty();
+        await(() -> jobs(JobState.ENQUEUED) == 0);
+        assertThat(counts.latest().orElseThrow().servers()).isZero();
 
         enqueue();
         nanos.addAndGet(Duration.ofSeconds(9).toNanos());
-        assertThat(counts.jobs(JobState.ENQUEUED)).isZero();
+        assertThat(jobs(JobState.ENQUEUED)).isZero();
 
         nanos.addAndGet(Duration.ofSeconds(1).toNanos());
-        await(() -> counts.jobs(JobState.ENQUEUED) == 1);
-        assertThat(counts.jobs(JobState.SUCCEEDED)).isZero();
+        await(() -> jobs(JobState.ENQUEUED) == 1);
+        assertThat(jobs(JobState.SUCCEEDED)).isZero();
     }
 
     @Test
     void keepsThePreviousCountsWhileStorageDoesNotAnswer() {
         enqueue();
-        await(() -> counts.jobs(JobState.ENQUEUED) == 1);
+        await(() -> jobs(JobState.ENQUEUED) == 1);
 
         storage.down();
         enqueue();
         nanos.addAndGet(Duration.ofSeconds(10).toNanos());
         for (int i = 0; i < 20; i++) {
-            assertThat(counts.jobs(JobState.ENQUEUED)).isEqualTo(1);
+            assertThat(jobs(JobState.ENQUEUED)).isEqualTo(1);
         }
 
         storage.up();
         await(() -> {
             nanos.addAndGet(Duration.ofSeconds(10).toNanos());
-            return counts.jobs(JobState.ENQUEUED) == 2;
+            return jobs(JobState.ENQUEUED) == 2;
         });
+    }
+
+    /** The latest count, or -1 before the first read. */
+    private long jobs(JobState state) {
+        return counts.latest().map(snapshot -> snapshot.jobs().get(state)).orElse(-1L);
     }
 
     private void enqueue() {

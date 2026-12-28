@@ -1,6 +1,7 @@
 package io.github.kigsmtua.milau.spring.boot;
 
 import io.github.kigsmtua.milau.core.client.JobClient;
+import io.github.kigsmtua.milau.core.client.JobClientFilter;
 import io.github.kigsmtua.milau.core.client.JobHandlerRegistry;
 import io.github.kigsmtua.milau.core.client.RecurringJobClient;
 import io.github.kigsmtua.milau.core.json.JacksonJsonMapper;
@@ -9,6 +10,7 @@ import io.github.kigsmtua.milau.core.lambda.JobActivator;
 import io.github.kigsmtua.milau.core.storage.JobStorage;
 import io.github.kigsmtua.milau.core.storage.RecurringJobStorage;
 import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -26,7 +28,8 @@ import org.springframework.context.annotation.Import;
  *       {@code milau-storage-postgres} is on the classpath and there is a DataSource, else Redis if
  *       {@code milau-storage-redis} is on the classpath and there is a Jedis {@code UnifiedJedis} or a
  *       Spring Data Redis connection factory, else in memory, with a warning.
- *   <li><b>Clients.</b> A {@link JobClient} and a {@link RecurringJobClient}.
+ *   <li><b>Clients.</b> A {@link JobClient}, with the {@link JobClientFilter} beans, and a
+ *       {@link RecurringJobClient}.
  *   <li><b>Server.</b> A {@link io.github.kigsmtua.milau.core.server.BackgroundJobServer}, unless
  *       {@code milau.background-job-server.enabled} is false. It runs every
  *       {@link io.github.kigsmtua.milau.core.client.JobHandler} bean, calls lambda jobs on beans through
@@ -72,12 +75,19 @@ public final class MilauAutoConfiguration {
      *
      * @param storage where jobs are stored
      * @param jsonMapper writes args
+     * @param decorators wrap the storage
+     * @param filters change the options of the jobs the client creates
      * @return the client
      */
     @Bean
     @ConditionalOnMissingBean
-    public JobClient jobClient(JobStorage storage, JsonMapper jsonMapper) {
-        return new JobClient(storage, jsonMapper, Clock.systemUTC());
+    public JobClient jobClient(JobStorage storage, JsonMapper jsonMapper,
+            ObjectProvider<JobStorageDecorator> decorators, ObjectProvider<JobClientFilter> filters) {
+        JobClient client = new JobClient(DecoratedStorage.of(storage, decorators), jsonMapper, Clock.systemUTC());
+        for (JobClientFilter filter : filters.orderedStream().toList()) {
+            client = client.withFilter(filter);
+        }
+        return client;
     }
 
     /**
@@ -85,13 +95,16 @@ public final class MilauAutoConfiguration {
      *
      * @param storage where recurring jobs are stored
      * @param jsonMapper writes args
+     * @param decorators wrap the storage
      * @return the client
      */
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnBean(RecurringJobStorage.class)
-    public RecurringJobClient recurringJobClient(RecurringJobStorage storage, JsonMapper jsonMapper) {
-        return new RecurringJobClient(storage, jsonMapper, Clock.systemUTC());
+    public RecurringJobClient recurringJobClient(RecurringJobStorage storage, JsonMapper jsonMapper,
+            ObjectProvider<JobStorageDecorator> decorators) {
+        return new RecurringJobClient(
+                (RecurringJobStorage) DecoratedStorage.of(storage, decorators), jsonMapper, Clock.systemUTC());
     }
 
     /**

@@ -560,6 +560,68 @@ class BackgroundJobServerTest {
         return server;
     }
 
+    // ---------------------------------------------------------------- pausing and counting
+
+    @Test
+    void aPausedServerFinishesItsJobsButClaimsNoMoreUntilResumed() {
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        BackgroundJobServer server = server(storage, (Work request, JobContext context) -> {
+            if (request.key().equals("running")) {
+                started.countDown();
+                release.await();
+            }
+        }).build();
+        servers.add(server);
+        assertThat(server.state()).isEqualTo(ServerState.NEW);
+        server.start();
+        JobId running = client.enqueue(Work.quick("running"));
+        await(() -> started.getCount() == 0);
+
+        server.pause();
+        assertThat(server.isPaused()).isTrue();
+        assertThat(server.state()).isEqualTo(ServerState.RUNNING);
+        // A claim that began before the pause may still take jobs; let it end.
+        pause(Duration.ofMillis(300));
+        JobId waiting = client.enqueue(Work.quick("waiting"));
+        release.countDown();
+        awaitState(List.of(running), JobState.SUCCEEDED);
+        pause(Duration.ofMillis(500));
+        assertThat(storage.find(waiting).orElseThrow().state()).isEqualTo(JobState.ENQUEUED);
+
+        server.resume();
+        assertThat(server.isPaused()).isFalse();
+        awaitState(List.of(waiting), JobState.SUCCEEDED);
+
+        server.close();
+        assertThat(server.state()).isEqualTo(ServerState.STOPPED);
+    }
+
+    @Test
+    void countsWhatItsAttemptsLedTo() {
+        BackgroundJobServer server = server(storage, work())
+                .retryFilter(RetryFilter.exponential(Duration.ofMillis(10), Duration.ofMillis(10)))
+                .build();
+        servers.add(server);
+        assertThat(server.statistics()).isEqualTo(new ServerStatistics(0, 0, 0));
+        server.start();
+
+        client.enqueue(Work.quick("fine"));
+        client.enqueue(new Work("fails once", 0, 1));
+        client.enqueue(new Work("always fails", 0, 100), JobOptions.defaults().withMaxRetries(2));
+
+        await(() -> server.statistics().equals(new ServerStatistics(2, 3, 1)));
+    }
+
+    private static void pause(Duration time) {
+        try {
+            Thread.sleep(time);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
     /** Runs for {@code millis}, then fails on its first {@code failures} attempts. */
     private JobHandler<Work> work() {
         return (request, context) -> {
