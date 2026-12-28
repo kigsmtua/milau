@@ -40,8 +40,4 @@ final class Stats {
     double max() {
         return sorted[sorted.length - 1];
     }
-
-    int count() {
-        return sorted.length;
-    }
 }

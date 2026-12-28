@@ -118,6 +118,7 @@ The results below come from one invocation per storage, each started once no oth
 - **The 10 ms job's ceiling is optimistic on this machine.** A 10 ms `Thread.sleep` on a virtual thread took 13.4 to 13.8 ms on average here, measured separately. That puts the reachable ceiling near 590, 2,350 and 9,400 jobs per second, and in-memory storage gets to about 95% of it.
 - **Every job costs at least one storage write to finish it, and shares another to claim it.** A worker is taken until its job's outcome is stored. PostgreSQL and Redis fall furthest behind the ceiling at 128 workers, where jobs this short ask for the most writes per second. Longer jobs ask for fewer from the same number of workers.
 - **In-memory storage slows down as jobs pile up.** A claim looks at every job it holds, finished ones included. A server with few workers takes few jobs per claim and so makes more claims, which is the likely reason that no-op jobs run so much slower with 8 workers than with 128. The numbers hold for a backlog of 5,000 only. This storage is meant for tests and development.
+- **The in-memory and PostgreSQL rows for the 10 ms job with 8 workers come from separate runs.** They are the same only after rounding: the medians are 555.6 and 556.0.
 
 ### Latency from enqueue to start
 
