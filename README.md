@@ -197,6 +197,7 @@ It also adds a health indicator, Micrometer metrics and `milau.*` properties. It
 
 **Reference**
 
+- [Benchmarks](docs/benchmarks.md): enqueue throughput, processing throughput and latency on each storage
 - [Job states](docs/job-states.md): the states and the moves between them
 - [Job descriptor](docs/job-descriptor.md): the language-neutral JSON form of a job
 - [Storage SPI](docs/storage-spi.md): the contract for writing a storage provider
@@ -213,6 +214,12 @@ The chaos tests kill job servers mid-job and restart the databases. They take a 
 
 ```sh
 ./gradlew chaosTest
+```
+
+The [benchmarks](docs/benchmarks.md) are not part of the build either. They also need Docker:
+
+```sh
+./gradlew :milau-benchmarks:benchmark
 ```
 
 ## Contributing
