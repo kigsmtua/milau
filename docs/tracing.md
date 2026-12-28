@@ -28,7 +28,7 @@ MilauTracing milauTracing(OpenTelemetry openTelemetry) {
 
 The client writes the current trace context to the job's metadata in the [W3C format](https://www.w3.org/TR/trace-context/), under `traceparent` and, if there is one, `tracestate`. It always uses that format, whatever propagators the application uses for HTTP, so [a server in any language](job-descriptor.md#trace-context) can continue the trace.
 
-- Without a current span, nothing is written, and the job's run starts a trace of its own.
+- Without a current span, no trace is written, and the job's run starts a trace of its own.
 - Trace metadata that you set yourself in `JobOptions` is kept.
 - A job is never refused because of tracing: what does not fit the metadata limits is left out.
 

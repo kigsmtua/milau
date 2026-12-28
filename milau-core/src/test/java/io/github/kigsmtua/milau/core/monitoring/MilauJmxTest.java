@@ -73,7 +73,8 @@ class MilauJmxTest {
     void countsWhatIsInStorage() {
         ObjectName name = jmx.register("jobs", storage, Duration.ZERO);
         assertThat(attribute(name, "EnqueuedJobs")).isEqualTo(-1L);
-        assertThat(attribute(name, "Servers")).isEqualTo(-1L);
+        // Any read starts a refresh, so only the first read of an MBean is sure to come before the counts.
+        assertThat(attribute(jmx.register("unread", storage), "Servers")).isEqualTo(-1L);
 
         var client = new JobClient(storage);
         client.enqueue(() -> work());

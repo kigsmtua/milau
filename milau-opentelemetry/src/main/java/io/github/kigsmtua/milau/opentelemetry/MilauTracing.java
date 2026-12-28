@@ -36,7 +36,7 @@ import java.util.Objects;
  * <p><b>Creating a job</b> writes the current trace context to the job's metadata in the W3C format,
  * under {@code traceparent} and {@code tracestate}, whatever propagators the application uses
  * elsewhere, so a server in any language can read it. Metadata the caller set under those keys is
- * left alone. Without a current span nothing is written.
+ * left alone. Without a current span no trace is written.
  *
  * <p><b>Running a job</b> starts a {@link SpanKind#CONSUMER} span as a child of that context, or a new
  * trace without one, and makes it current for the handler. Each attempt gets a span of its own, with
